@@ -750,11 +750,15 @@ class StoryAnimationEngine:
         """
         Bir hikaye taslağındaki tüm Part'ları sırayla render eder.
         """
-        from story_manager import StoryManager
-        sm = StoryManager()
-        story = sm.get_story(story_id)
+        try:
+            from story_manager import StoryManager
+            sm = StoryManager()
+            story = sm.get_story(story_id)
+        except ImportError:
+            story = None
+
         if not story:
-            raise ValueError(f"Hikaye bulunamadı: {story_id}")
+            raise ValueError(f"Hikaye bulunamadı veya story_manager modülü devredışı: {story_id}")
 
         developed = story.get("developed_story") or {}
         parts = developed.get("parts") or [

@@ -1,0 +1,53 @@
+{
+  "channel_id": "ya_soyle_olsaydi",
+  "display_name": "Ya Şöyle Olsaydı?",
+  "language": "tr",
+  "format": "long_form_educational_satire",
+  "aspect_ratio": "16:9",
+  "resolution": [1920, 1080],
+  "fps": 30,
+  "default_duration_min": 8.0,
+  "dynamic_thematic_scenes": true,
+  "tts_config": {
+    "provider": "edge_tts",
+    "voice": "tr-TR-AhmetNeural",
+    "rate": "+10%",
+    "pitch": "+0Hz",
+    "style": "deadpan_serious"
+  },
+  "characters": {
+    "dr_copman": {
+      "name": "Dr. Çöpman",
+      "archetype": "scientist",
+      "badge": "DR. ÇÖPMAN [TEORİK FİZİK]",
+      "badge_color": [37, 99, 235],
+      "default_emotion": "excited"
+    },
+    "muhendis_hasan": {
+      "name": "Mühendis Hasan",
+      "archetype": "engineer",
+      "badge": "MÜHENDİS HASAN [SİSTEM MİMARI]",
+      "badge_color": [245, 158, 11],
+      "default_emotion": "calculating"
+    },
+    "filozof_ahmet": {
+      "name": "Filozof Ahmet",
+      "archetype": "philosopher",
+      "badge": "FİLOZOF AHMET [VAROLUŞSAL SORGULAMA]",
+      "badge_color": [147, 51, 234],
+      "default_emotion": "existential_dread"
+    }
+  },
+  "supported_themes": [
+    "simulation_matrix",
+    "quantum_blackboard",
+    "supercomputer_datacenter",
+    "blue_screen_crash",
+    "jurassic_city",
+    "time_travel_wallstreet",
+    "news_room",
+    "courtroom",
+    "cosmic_void",
+    "blueprint_drafting"
+  ]
+}

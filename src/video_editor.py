@@ -57,30 +57,17 @@ def ensure_aviation_sfx():
         "tire_screech.mp3": "https://www.youtube.com/watch?v=f0hN0V83lro",
         "sirens.mp3": "https://www.youtube.com/watch?v=1F2l4Cg1gW4"
     }
-    project_root = Path(__file__).resolve().parent.parent
-    yt_dlp_bin = project_root / ".venv" / "bin" / "yt-dlp"
-    if not yt_dlp_bin.exists():
-        yt_dlp_bin = "yt-dlp"
+    from core.yt_dlp_runner import YtDlpRunner
+    runner = YtDlpRunner()
         
     for name, url in sfx_sources.items():
         out_file = SFX_DIR / name
         if not out_file.exists():
             print(f"[SFX-DOWNLOAD] Havacılık ses efekti indiriliyor: {name}...")
-            cmd = [
-                str(yt_dlp_bin),
-                url,
-                "-x",
-                "--audio-format", "mp3",
-                "--audio-quality", "5",
-                "-o", str(SFX_DIR / name.replace(".mp3", ".%(ext)s"))
-            ]
-            try:
-                import subprocess
-                subprocess.run(cmd, capture_output=True, timeout=120)
-                if out_file.exists():
-                    print(f"[SFX-DOWNLOAD] Başarıyla indirildi: {name}")
-            except Exception as e:
-                print(f"[SFX-DOWNLOAD] İndirme hatası ({name}): {e}")
+            if runner.download_audio(url, out_file, audio_format="mp3", audio_quality="5", timeout=120):
+                print(f"[SFX-DOWNLOAD] Başarıyla indirildi: {name}")
+            else:
+                print(f"[SFX-DOWNLOAD] İndirme hatası ({name})")
 
 
 # ──────────────────────────────────────────

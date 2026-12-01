@@ -428,8 +428,8 @@ class RemoteRunner:
         messages = script_data.get("messages") or script_data.get("dialogue") or []
         if messages and isinstance(messages, list):
             print(f"[RemoteRunner] 🎙️ WhatsApp için {len(messages)} mesaj melez ses profilleri ve yaş/persona modülasyonuyla sentezleniyor (Kanal Klonu: {channel_clone_id})...")
-            female_clone_id = "vc_ttsmaker_female_hybrid"
-            male_clone_id = channel_clone_id or active_clone.get("id") or "vc_ttsmaker_enes_hybrid"
+            female_clone_id = "vc_story_cast_female_young"
+            male_clone_id = channel_clone_id or (active_clone.get("id") if active_clone else None) or "vc_1792868444"
 
             for m_idx, msg in enumerate(messages):
                 txt = str(msg.get("text") or msg.get("content") or msg.get("message") or "").strip()
@@ -503,7 +503,7 @@ class RemoteRunner:
                     continue
                 speaker = str(sc.get("speaker") or sc.get("character") or sc.get("role") or "").lower()
                 is_sc_female = (sc.get("gender") == "female") or any(w in speaker for w in ["kadin", "kadın", "anne", "kız", "girl", "woman", "wife", "abla", "nine"])
-                target_cid = "vc_ttsmaker_female_hybrid" if is_sc_female else (channel_clone_id or active_clone.get("id") or "vc_ttsmaker_enes_hybrid")
+                target_cid = "vc_story_cast_female_young" if is_sc_female else (channel_clone_id or (active_clone.get("id") if active_clone else None) or "vc_1792868444")
 
                 out_wav = mat_dir / f"scene_{s_idx}_audio.wav"
                 ok = vc_mgr.synthesize_speech(
@@ -1305,7 +1305,7 @@ print('DELETED')
         job_id: str,
         local_base_dir: Optional[str] = None,
         delete_remote: bool = False,
-        force: bool = False
+        force: bool = True
     ) -> Dict[str, Any]:
         """
         Sunucudan videoyu ve metadatasını indirip 'output/<channel_id>/yuklenecek/' veya 'kontrol/' klasörüne kaydeder,
@@ -1314,8 +1314,6 @@ print('DELETED')
         # 0. Ön Denetim: Video yerelde zaten mevcut mu? (Mükerrer indirmeyi önle, force=True ise yeniden indir)
         if not force and self.is_job_downloaded_locally(channel_id, job_id, local_base_dir):
             print(f"[RemoteRunner] ℹ️ İş '{job_id}' ({channel_id}) yerelde zaten mevcut. Mükerrer indirme engellendi.")
-            if delete_remote:
-                self.delete_remote_job(job_id, channel_id)
             return {
                 "success": True,
                 "job_id": job_id,
@@ -1597,3 +1595,214 @@ print('DELETED')
         except Exception as e_mix:
             print(f"[RemoteRunner] ⚠️ Fon müziği miksleme uyarısı: {e_mix}")
         return False
+
+    def sync_story_assets_to_vps(self, channel_id: str) -> Dict[str, Any]:
+        """Hikaye serisi üretimi için config/channels.json, kanal varlıkları ve ses klonlarını VPS'e eşitler (settings.json ASLA ezilmez)."""
+        proj_root = Path(__file__).resolve().parent.parent
+        ssh_transport = f"ssh -i '{self.key_path}' -o StrictHostKeyChecking={self.strict_host_key_checking}"
+        synced: list[str] = []
+
+        # Ensure remote target dirs exist
+        self._run_ssh_cmd(
+            f"mkdir -p {shlex.quote(self.remote_dir + '/config')} "
+            f"{shlex.quote(self.remote_dir + '/data/voice_clones')} "
+            f"{shlex.quote(self.remote_dir + '/queue')} "
+            f"{shlex.quote(self.remote_dir + '/assets/avatars/' + channel_id)}",
+            timeout=15,
+        )
+
+        # 1. Sync config/channels.json only (NEVER overwrite config/settings.json!)
+        ch_file = proj_root / "config" / "channels.json"
+        if ch_file.exists():
+            subprocess.run(
+                ["scp", "-i", self.key_path, "-o", f"StrictHostKeyChecking={self.strict_host_key_checking}", str(ch_file), f"{self.user}@{self.host}:{self.remote_dir}/config/channels.json"],
+                capture_output=True, text=True, timeout=30, check=True,
+            )
+            synced.append("config/channels.json")
+
+        # 2. Sync voice_clone registry + story cast clones + vc_1792006785 + vc_1792868444
+        vc_dir = proj_root / "data" / "voice_clones"
+        if vc_dir.exists():
+            subprocess.run(
+                [
+                    "rsync", "-az",
+                    "--include=registry.json",
+                    "--include=vc_story_cast_*/***",
+                    "--include=vc_1792006785/***",
+                    "--include=vc_1792868444/***",
+                    "--exclude=*",
+                    "-e", ssh_transport,
+                    f"{vc_dir}/",
+                    f"{self.user}@{self.host}:{self.remote_dir}/data/voice_clones/",
+                ],
+                capture_output=True, text=True, timeout=180, check=True,
+            )
+            synced.append("data/voice_clones")
+
+        # 3. Sync optional channel avatars
+        av_dir = proj_root / "assets" / "avatars" / channel_id
+        if av_dir.exists():
+            subprocess.run(
+                ["rsync", "-az", "-e", ssh_transport, f"{av_dir}/", f"{self.user}@{self.host}:{self.remote_dir}/assets/avatars/{channel_id}/"],
+                capture_output=True, text=True, timeout=60,
+            )
+            synced.append(f"assets/avatars/{channel_id}")
+
+        return {"success": True, "synced": synced}
+
+    def dispatch_story_series(self, job_id: str, channel_id: str, payload: dict) -> Dict[str, Any]:
+        """Çok bölümlü hikaye serisini Oracle VPS'teki otonom 7/24 queue_runner kuyruğuna aktarır."""
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,159}", job_id or ""):
+            raise ValueError(f"Geçersiz job_id: {job_id}")
+
+        self.sync_story_assets_to_vps(channel_id)
+
+        try:
+            from src.channel_manager import ChannelManager
+        except ImportError:
+            from channel_manager import ChannelManager
+        ch_cfg = ChannelManager().get_channel(channel_id) or {"channel_id": channel_id, "topic_category": "story"}
+
+        job_payload = {
+            **payload,
+            "job_id": job_id,
+            "job_type": "story_series",
+            "channel_id": channel_id,
+            "channel_config": ch_cfg,
+            "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        }
+
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tmp:
+            tmp_path = tmp.name
+            json.dump(job_payload, tmp, ensure_ascii=False, indent=2)
+
+        staged_remote = f"{self.remote_dir}/queue/.{job_id}.tmp"
+        final_remote = f"{self.remote_dir}/queue/{job_id}.json"
+        try:
+            subprocess.run(
+                [
+                    "scp", "-i", self.key_path,
+                    "-o", f"StrictHostKeyChecking={self.strict_host_key_checking}",
+                    tmp_path,
+                    f"{self.user}@{self.host}:{staged_remote}",
+                ],
+                capture_output=True, text=True, timeout=60, check=True,
+            )
+        finally:
+            try:
+                os.remove(tmp_path)
+            except Exception:
+                pass
+
+        rc, out, err = self._run_ssh_cmd(
+            f"mv {shlex.quote(staged_remote)} {shlex.quote(final_remote)} && "
+            f"(systemctl is-active --quiet yt-queue-runner.service || bash {shlex.quote(self.remote_dir + '/start_queue.sh')})",
+            timeout=20,
+        )
+        if rc != 0:
+            raise RuntimeError(f"VPS kuyruğuna eklenemedi: {err or out}")
+
+        return {
+            "success": True,
+            "job_id": job_id,
+            "channel_id": channel_id,
+            "series_folder": payload.get("series_folder"),
+            "execution_target": "vps",
+            "remote_queue_file": final_remote,
+            "status": "queued",
+            "message": f"'{payload.get('series_title') or job_id}' Oracle VPS 7/24 kuyruğuna aktarıldı.",
+        }
+
+    def get_story_series_vps_status(
+        self,
+        job_id: str,
+        channel_id: str = "",
+        series_folder: str = "",
+    ) -> Dict[str, Any]:
+        """Oracle VPS üzerindeki hikaye serisi işinin durumunu ve üretilen bölüm MP4'lerini sorgular."""
+        script = """
+import glob, json, os, sys
+from pathlib import Path
+
+base = Path(sys.argv[1])
+job_id, channel_id, series_folder = sys.argv[2:5]
+res = {"job_id": job_id, "status": "unknown", "progress": 0, "message": "", "rendered_episodes": []}
+
+st_file = base / "jobs" / f"{job_id}_status.json"
+if st_file.is_file():
+    try:
+        res.update(json.loads(st_file.read_text(encoding="utf-8")))
+    except Exception:
+        pass
+elif (base / "queue" / f"{job_id}.json").is_file():
+    res.update({"status": "queued", "progress": 5, "message": "VPS kuyruğunda sıra bekliyor..."})
+elif (base / "jobs" / f"{job_id}.json").is_file():
+    res.update({"status": "running", "progress": 15, "message": "VPS üzerinde hazırlanıyor..."})
+
+q_stat_file = base / "queue_status.json"
+if q_stat_file.is_file():
+    try:
+        res["queue_status"] = json.loads(q_stat_file.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+
+if channel_id and series_folder:
+    s_dir = base / "output" / channel_id / "yuklenecek" / series_folder
+    if s_dir.is_dir():
+        eps = []
+        for mp4 in sorted(s_dir.glob("bolum_*/final.mp4")):
+            eps.append({
+                "episode": mp4.parent.name,
+                "path": str(mp4),
+                "size_mb": round(mp4.stat().st_size / (1024 * 1024), 2),
+            })
+        res["rendered_episodes"] = eps
+
+log_file = base / "logs" / f"{job_id}.log"
+if log_file.is_file():
+    try:
+        lines = log_file.read_text(encoding="utf-8", errors="replace").splitlines()
+        res["log_tail"] = "\\n".join(lines[-12:])
+    except Exception:
+        pass
+
+print(json.dumps(res, ensure_ascii=False))
+"""
+        cmd = (
+            f"python3 -c {shlex.quote(script)} "
+            f"{shlex.quote(self.remote_dir)} {shlex.quote(job_id)} "
+            f"{shlex.quote(channel_id or '')} {shlex.quote(series_folder or '')}"
+        )
+        rc, out, err = self._run_ssh_cmd(cmd, timeout=15)
+        if rc == 0 and out.strip():
+            try:
+                return json.loads(out.strip().splitlines()[-1])
+            except Exception:
+                pass
+        return {"job_id": job_id, "status": "unknown", "progress": 0, "message": err or "VPS durumu alınamadı."}
+
+    def pull_story_series_outputs(self, channel_id: str, series_folder: str) -> Dict[str, Any]:
+        """Oracle VPS üzerinde üretilen hikaye serisi bölümlerini (yuklenecek/{series_folder}/) yerel Mac'e çeker."""
+        for val, lbl in ((channel_id, "Kanal"), (series_folder, "Seri klasörü")):
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,159}", val or ""):
+                raise ValueError(f"{lbl} geçersiz: {val}")
+        proj_root = Path(__file__).resolve().parent.parent
+        local_dir = proj_root / "output" / channel_id / "yuklenecek" / series_folder
+        local_dir.mkdir(parents=True, exist_ok=True)
+        remote_dir = f"{self.remote_dir}/output/{channel_id}/yuklenecek/{series_folder}/"
+        ssh_transport = f"ssh -i '{self.key_path}' -o StrictHostKeyChecking={self.strict_host_key_checking}"
+        proc = subprocess.run(
+            ["rsync", "-avz", "--partial", "-e", ssh_transport, f"{self.user}@{self.host}:{remote_dir}", f"{local_dir}/"],
+            capture_output=True, text=True, timeout=600,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"VPS seri çıktıları çekilemedi: {proc.stderr or proc.stdout}")
+        pulled = sorted(str(p) for p in local_dir.glob("bolum_*/final.mp4") if p.stat().st_size > 10000)
+        return {
+            "success": True,
+            "channel_id": channel_id,
+            "series_folder": series_folder,
+            "local_dir": str(local_dir),
+            "episodes_count": len(pulled),
+            "files": pulled,
+        }

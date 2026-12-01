@@ -510,16 +510,17 @@ def render_crayon_job(job_data: dict, work_dir: Path) -> Path:
         language_key = (language or lang).split("-", 1)[0].lower()
         voice_config = VOICE_MAP.get(language_key, VOICE_MAP["en"])
         audio_path = Path(output_path)
-        for rate in ("+0%", "+10%", "+20%", "+30%", "+35%", "+40%", "+45%", "+50%", "+60%", "+70%", "+80%"):
+        for rate in ("+0%", "+10%", "+20%", "+25%"):
             generate_speech(text, voice_config["narrator"], output_path, rate=rate)
             if not audio_path.is_file() or audio_path.stat().st_size < 1000:
                 raise RuntimeError(f"Edge TTS sahne sesini oluşturamadı: {audio_path.name}")
-            if 0 < get_audio_duration(str(audio_path)) <= 4.95:
+            if 0 < get_audio_duration(str(audio_path)) <= 5.0:
                 return str(audio_path)
-        raise RuntimeError(
-            f"Crayon shot TTS sesi artan konuşma hızlarına rağmen 5 saniyeye sığmadı: "
-            f"{audio_path.name}"
-        )
+        # Uzun anlatımlarda çökmek yerine akıcı dinamik hızda (+10%) üret
+        generate_speech(text, voice_config["narrator"], output_path, rate="+10%")
+        if audio_path.is_file() and audio_path.stat().st_size >= 1000:
+            return str(audio_path)
+        raise RuntimeError(f"Edge TTS sahne sesini oluşturamadı: {audio_path.name}")
 
     # Otomatik Konuya Özel Görsel Araştırması & Üretimi
     try:

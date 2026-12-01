@@ -1,0 +1,62 @@
+/* ==========================================================================
+   Gemini Extension — Avant-Garde Dark Cinematic Styles (Story Workshop F24)
+   Aesthetic: Intentional Minimalism, deep chiaroscuro, subtle cyan/amber glows.
+   ========================================================================== */
+
+#gemini-tab-btn-story:hover {
+  background: rgba(56, 189, 248, 0.12) !important;
+  color: #38bdf8 !important;
+}
+
+#gemini-pane-story {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  animation: ytOtoFadeIn 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+#gemini-pane-story select,
+#gemini-pane-story textarea,
+#gemini-pane-story input[type="text"] {
+  background: #090d16;
+  border: 1px solid #334155;
+  color: #f8fafc;
+  border-radius: 8px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+#gemini-pane-story select:focus,
+#gemini-pane-story textarea:focus,
+#gemini-pane-story input[type="text"]:focus {
+  border-color: #38bdf8;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.2);
+  outline: none;
+}
+
+.gemini-story-chip {
+  background: rgba(30, 41, 59, 0.7);
+  border: 1px solid #334155;
+  color: #94a3b8;
+  font-size: 10px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  user-select: none;
+}
+
+.gemini-story-chip:hover {
+  background: rgba(56, 189, 248, 0.15);
+  border-color: rgba(56, 189, 248, 0.4);
+  color: #38bdf8;
+}
+
+#gemini-story-generate-btn:hover {
+  background: linear-gradient(135deg, #0284c7 0%, #0270a6 100%) !important;
+  box-shadow: 0 0 16px rgba(2, 132, 199, 0.4);
+}
+
+#gemini-story-export-btn:hover {
+  background: linear-gradient(135deg, #059669 0%, #047857 100%) !important;
+  box-shadow: 0 0 16px rgba(16, 185, 129, 0.4);
+}

@@ -410,13 +410,28 @@ class YouTubeUploaderAPI:
         if publish_at_iso:
             status_body["publishAt"] = publish_at_iso
 
+        eff_lang = (channel_config or {}).get("language") if isinstance(channel_config, dict) else None
+        if not eff_lang:
+            try:
+                from channel_manager import ChannelManager
+                ch_obj = ChannelManager().get_channel(channel_id)
+                eff_lang = ch_obj.get("language") if ch_obj else None
+            except Exception:
+                try:
+                    from src.channel_manager import ChannelManager
+                    ch_obj = ChannelManager().get_channel(channel_id)
+                    eff_lang = ch_obj.get("language") if ch_obj else None
+                except Exception:
+                    eff_lang = None
+        default_lang = str(eff_lang or ("tr" if "tr" in channel_id.lower() or "yazan" in channel_id.lower() or "niyaz" in channel_id.lower() else "en")).lower()[:2]
+
         body = {
             "snippet": {
                 "title": title[:100],
                 "description": final_description[:5000],
                 "tags": final_tags[:30],
                 "categoryId": cat_id,
-                "defaultLanguage": "tr" if "tr" in channel_id.lower() or "yazan" in channel_id.lower() else "en",
+                "defaultLanguage": default_lang,
             },
             "status": status_body,
         }

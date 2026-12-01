@@ -50,3 +50,26 @@ models/
 *.bin
 .aider*
 assets/quarantine/
+
+# Extra virtual environments & vendored repos
+.venv_*/
+vendor/
+
+# Project-generated media, caches, and 3D assets
+assets/music/
+assets/sfx/earshot_cache/
+assets/ardy_motion_cache/
+assets/blender_city/
+assets/characters/
+assets/story_hosts/
+src/stickman_engine/motion_cache/
+src/stickman_engine/motion_render_cache/
+*.blend
+*.blend1
+
+# Scratch experiments, one-off projects, and local planning artifacts
+experiments/
+oguzhan-askeriye-kantin-vrak-v2/
+UserGeneratedScene
+docs/plan_*
+

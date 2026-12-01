@@ -2850,6 +2850,131 @@ def handle_youtube_upload(job_data: dict, video_path: Path) -> dict:
     return res
 
 
+def render_story_series_job(job_data: dict, work_dir: Path, update_status=None) -> Path:
+    """
+    Oracle Cloud ARM64 CPU üzerinde çok bölümlü hikaye serisini (Egghead 3D Toon + Chatterbox/VoiceClone)
+    otonom şekilde sırayla yuklenecek/{series_folder}/bolum_1..N/final.mp4 olarak üretir.
+    """
+    import gc
+    if str(BASE_DIR) not in sys.path:
+        sys.path.insert(0, str(BASE_DIR))
+    if str(BASE_DIR / "src") not in sys.path:
+        sys.path.insert(0, str(BASE_DIR / "src"))
+
+    # Linux ARM64 CPU üzerinde optimal WebGL kalitesi/hızı dengesi
+    render_scale = str(job_data.get("render_scale") or os.environ.get("EGGHEAD_RENDER_SCALE") or "0.75")
+    os.environ["EGGHEAD_RENDER_SCALE"] = render_scale
+    os.environ.setdefault("EGGHEAD_CAPTURE_FORMAT", "jpeg")
+
+    from src.modules.code_to_video.engine import CodeToVideoEngine
+
+    channel_id = job_data.get("channel_id") or "niyaz_bagriyanik"
+    episodes = list(job_data.get("episodes") or [])
+    if not episodes and (job_data.get("script_data") or job_data.get("narration")):
+        sd = job_data.get("script_data") or {}
+        episodes = [{
+            "episode_number": 1,
+            "title": sd.get("title") or job_data.get("title") or "Hikaye",
+            "narration": sd.get("narration") or job_data.get("narration") or "",
+            "description": sd.get("description") or "",
+            "tags": sd.get("tags") or [],
+            "scene_beats": sd.get("scene_beats") or job_data.get("scene_beats") or [],
+            "target_duration_sec": job_data.get("target_duration_sec") or 60.0,
+        }]
+    if not episodes:
+        raise RuntimeError("VPS story_series işi için en az 1 bölüm gereklidir.")
+
+    series_folder = job_data.get("series_folder") or f"hikaye_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+    series_title = job_data.get("series_title") or "Hikaye Serisi"
+    language = job_data.get("language") or "tr"
+    is_vertical = bool(job_data.get("is_vertical", True))
+    bgm_track = job_data.get("bgm_track") or None
+    bgm_level = job_data.get("bgm_level") or "balanced"
+    show_subtitles = bool(job_data.get("show_subtitles", True))
+    style_preset = job_data.get("style_preset") or "storybook_noir"
+    visual_engine = job_data.get("visual_engine") or "egghead_toon_story"
+    presentation_mode = job_data.get("presentation_mode") or None
+    narration_style = job_data.get("narration_style") or None
+    interactive_choice_ending = job_data.get("interactive_choice_ending")
+
+    eng = CodeToVideoEngine(base_dir=BASE_DIR)
+    total_n = len(episodes)
+    rendered_paths: list[Path] = []
+
+    for idx, ep in enumerate(episodes):
+        ep_num = int(ep.get("episode_number") or (idx + 1))
+        ep_title = ep.get("title") or f"{series_title} — Bölüm {ep_num}/{total_n}"
+        safe_cfg = json.dumps(
+            {
+                "title": ep_title,
+                "voiceText": ep.get("narration") or "",
+                "preset": style_preset,
+            },
+            ensure_ascii=False,
+        )
+        ep_code = f"export const VideoConfig = {safe_cfg};"
+
+        def _ep_prog(msg: str, pct: int, _idx=idx, _ep=ep_num):
+            overall = min(98, max(8, int(((_idx + (pct / 100.0)) / float(total_n)) * 96)))
+            if update_status:
+                try:
+                    update_status("rendering", overall, f"[VPS Bölüm {_ep}/{total_n}] {msg}")
+                except Exception:
+                    pass
+
+        res = eng.render_code_video(
+            channel_id=channel_id,
+            prompt_topic=ep_title,
+            plan_title=ep_title,
+            style_preset=style_preset,
+            code=ep_code,
+            voice_text=ep.get("narration") or "",
+            is_vertical=is_vertical,
+            fps=30,
+            duration_sec=float(ep.get("target_duration_sec") or job_data.get("target_duration_sec") or 60.0),
+            language=language,
+            bgm_track=bgm_track,
+            bgm_level=bgm_level,
+            show_subtitles=show_subtitles,
+            media_mode="web",
+            series_folder=series_folder,
+            series_title=series_title,
+            episode_number=ep_num,
+            total_episodes=total_n,
+            seo_description=ep.get("description") or "",
+            seo_tags=ep.get("tags") or [],
+            visual_engine=visual_engine,
+            presentation_mode=presentation_mode,
+            narration_style=narration_style,
+            interactive_choice_ending=ep.get("interactive_choice_ending", interactive_choice_ending),
+            scene_beats=ep.get("scene_beats") or [],
+            progress_cb=_ep_prog,
+        )
+        vp = Path(res["video_path"])
+        if vp.exists():
+            rendered_paths.append(vp)
+        gc.collect()
+
+    if not rendered_paths:
+        raise RuntimeError("VPS hikaye serisi çıktısı oluşturulamadı.")
+
+    manifest = {
+        "job_id": job_data.get("job_id"),
+        "channel_id": channel_id,
+        "series_folder": series_folder,
+        "series_title": series_title,
+        "episodes_rendered": len(rendered_paths),
+        "files": [str(p) for p in rendered_paths],
+        "completed_at": datetime.now().isoformat(),
+    }
+    (work_dir / "series_manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    series_out_dir = OUTPUT_BASE / channel_id / "yuklenecek" / series_folder
+    if series_out_dir.is_dir():
+        (series_out_dir / "series_manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    return rendered_paths[0]
+
+
 # ─────────────────────────────────────────────────────────────
 # 6. Ana Görev Yöneticisi (Main Execution)
 # ─────────────────────────────────────────────────────────────
@@ -2949,7 +3074,15 @@ def run_job(job_file: Path, force_rebuild: bool = False):
             "sports" in channel_id.lower() or
             "thebasketballshows" in channel_id.lower()
         )
-        if is_whatsapp:
+        is_story_series = (
+            job_data.get("job_type") == "story_series" or
+            topic_category in ("story", "hikaye", "masal", "story_series") or
+            bool(job_data.get("episodes"))
+        )
+        if is_story_series:
+            update_status("rendering", 15, "🎬 VPS Hikaye & Masal 3B Canlandırma Serisi başlatılıyor...")
+            video_file = render_story_series_job(job_data, work_dir, update_status=update_status)
+        elif is_whatsapp:
             update_status("rendering", 30, "WhatsApp sohbet sesleri ve Remotion render yapılıyor...")
             video_file = render_whatsapp_job(job_data, work_dir)
         elif is_reddit:
@@ -2975,33 +3108,34 @@ def run_job(job_file: Path, force_rebuild: bool = False):
         # Metadata ve video bilgi dosyalarını kaydet (Mac indirmesi ve listeleme için)
         script = job_data.get("script_data") or job_data.get("script") or {}
 
-        # Evrensel Transparan Sosyal CTA (Abone Ol + Beğen + Bildirim) Katmanı
-        try:
-            from social_cta_overlay import apply_social_cta_overlay
-            cta_lang = str(job_data.get("language") or script.get("language") or "en").lower()
-            update_status("rendering", 92, f"Transparan Abone Ol & Beğen CTA katmanı ekleniyor ({cta_lang})...")
-            
-            # Proje bazlı özel CTA zamanlaması (Altyazı ve tartışma kancasını örtmez)
-            topic_combined = f"{script.get('title', '')} {job_data.get('title', '')}".lower()
-            cta_start = None
-            cta_dur = None
-            if "fisher" in topic_combined or "0.4" in topic_combined:
-                cta_start = 49.0
-                cta_dur = 3.0
-            elif "harden" in topic_combined or "deceleration" in topic_combined:
-                cta_start = 44.5
-                cta_dur = 2.5
+        # Evrensel Transparan Sosyal CTA (Abone Ol + Beğen + Bildirim) Katmanı (story_series kendi son kartına sahip)
+        if not is_story_series:
+            try:
+                from social_cta_overlay import apply_social_cta_overlay
+                cta_lang = str(job_data.get("language") or script.get("language") or "en").lower()
+                update_status("rendering", 92, f"Transparan Abone Ol & Beğen CTA katmanı ekleniyor ({cta_lang})...")
+                
+                # Proje bazlı özel CTA zamanlaması (Altyazı ve tartışma kancasını örtmez)
+                topic_combined = f"{script.get('title', '')} {job_data.get('title', '')}".lower()
+                cta_start = None
+                cta_dur = None
+                if "fisher" in topic_combined or "0.4" in topic_combined:
+                    cta_start = 49.0
+                    cta_dur = 3.0
+                elif "harden" in topic_combined or "deceleration" in topic_combined:
+                    cta_start = 44.5
+                    cta_dur = 2.5
 
-            apply_social_cta_overlay(
-                video_file, video_file,
-                language=cta_lang,
-                show_at_start=False,
-                show_at_end=True,
-                start_time=cta_start,
-                display_duration=cta_dur
-            )
-        except Exception as e_cta:
-            print(f"[Worker] ⚠️ Social CTA overlay uyarısı: {e_cta}")
+                apply_social_cta_overlay(
+                    video_file, video_file,
+                    language=cta_lang,
+                    show_at_start=False,
+                    show_at_end=True,
+                    start_time=cta_start,
+                    display_duration=cta_dur
+                )
+            except Exception as e_cta:
+                print(f"[Worker] ⚠️ Social CTA overlay uyarısı: {e_cta}")
 
         title = script.get("title") or f"Shorts #{job_data.get('row_id', '1')}"
         desc = script.get("description") or "#Shorts #Viral #Trending"

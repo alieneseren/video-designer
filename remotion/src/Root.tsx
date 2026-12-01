@@ -5,7 +5,10 @@ import { RedditVideo } from "./compositions/RedditVideo";
 import { ConnectomeClip, ConnectomeClipProps } from "./compositions/ConnectomeClip";
 import { StoryIllustratedVideo } from "./compositions/StoryIllustratedVideo";
 import { BasketballShorts } from "./compositions/BasketballShorts";
-import { WhatsAppVideoProps, RedditVideoProps, StoryIllustratedVideoProps, BasketballShortsProps } from "./types";
+import { SatireStickmanShorts } from "./compositions/SatireStickmanShorts";
+import { DynamicCodeVideo } from "./compositions/DynamicCodeVideo";
+import { UserGeneratedScene } from "./compositions/UserGeneratedScene";
+import { WhatsAppVideoProps, RedditVideoProps, StoryIllustratedVideoProps, BasketballShortsProps, SatireStickmanShortsProps, DynamicCodeVideoProps, UserGeneratedSceneProps } from "./types";
 
 interface ExtendedClipProps extends ConnectomeClipProps {
   totalFrames?: number;
@@ -220,6 +223,114 @@ export const RemotionRoot: React.FC = () => {
           durationInFrames: 1500,
         }}
       />
+
+      {/* 🎭 ARDY 3D Stickman Satire Shorts - Crayon Capital Tarzı Otonom Hiciv Motoru */}
+      <Composition
+        id="SatireStickmanShorts"
+        component={SatireStickmanShorts as any}
+        durationInFrames={1200}
+        fps={30}
+        width={1080}
+        height={1920}
+        calculateMetadata={async ({ props }: { props: SatireStickmanShortsProps }) => {
+          return {
+            durationInFrames: Math.max(30, props.durationInFrames || 1200),
+            fps: props.fps || 30,
+          };
+        }}
+        defaultProps={{
+          title: "The Billion Dollar Monopoly Explained",
+          channelBadge: "SATIRE CAPITAL",
+          audioPath: "",
+          bgmPath: "",
+          bgmVolume: 0.15,
+          scenes: [
+            {
+              id: "scene_0",
+              setpiece: "keynote_stage" as const,
+              puppet: {
+                archetype: "tech_ceo" as const,
+                name: "Jensen",
+                pose: "keynote_preach" as const,
+                outfit: "leather_jacket" as const,
+                scale: 1.1,
+                positionX: 50,
+                positionY: 65,
+                holdingProp: "gpu_chip" as const,
+              },
+              startFrame: 0,
+              durationInFrames: 90,
+            },
+          ],
+          subtitles: [],
+          fps: 30,
+          durationInFrames: 90,
+        }}
+      />
+
+      {/* Kodla Video Stüdyosu (Dynamic Code Video - 60 FPS / Responsive) */}
+      <Composition
+        id="DynamicCodeVideo"
+        component={DynamicCodeVideo as any}
+        durationInFrames={1800}
+        fps={60}
+        width={1080}
+        height={1920}
+        calculateMetadata={async ({ props }: { props: DynamicCodeVideoProps }) => {
+          return {
+            durationInFrames: Math.max(60, props.durationInFrames || 1800),
+            fps: props.fps || 60,
+            width: props.width || (props.isVertical === false ? 1920 : 1080),
+            height: props.height || (props.isVertical === false ? 1080 : 1920),
+          };
+        }}
+        defaultProps={{
+          title: "AUTONOMOUS QUANTUM VIDEO SYNTHESIS",
+          channelName: "6GTAmes",
+          stylePreset: "kinetic_typography",
+          isVertical: true,
+          width: 1080,
+          height: 1920,
+          fps: 60,
+          durationInFrames: 1800,
+          audioPath: "",
+          primaryColor: "#8b5cf6",
+          accentColor: "#06b6d4",
+        }}
+      />
+
+      {/* 0'dan Kodla Video Motoru (Universal Zero-to-One Scene - 60 FPS) */}
+      <Composition
+        id="UserGeneratedScene"
+        component={UserGeneratedScene as any}
+        durationInFrames={1800}
+        fps={60}
+        width={1080}
+        height={1920}
+        calculateMetadata={async ({ props }: { props: UserGeneratedSceneProps }) => {
+          return {
+            durationInFrames: Math.max(60, props.durationInFrames || 1800),
+            fps: props.fps || 60,
+            width: props.width || (props.isVertical === false ? 1920 : 1080),
+            height: props.height || (props.isVertical === false ? 1080 : 1920),
+          };
+        }}
+        defaultProps={{
+          title: "0'DAN KODLA VİDEO STÜDYOSU",
+          channelName: "Genel Video",
+          stylePreset: "visual_explainer",
+          isVertical: true,
+          width: 1080,
+          height: 1920,
+          fps: 60,
+          durationInFrames: 1800,
+          audioPath: "",
+          primaryColor: "#8b5cf6",
+          accentColor: "#06b6d4",
+          elements: [],
+        }}
+      />
     </>
   );
 };
+

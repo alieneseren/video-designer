@@ -53,3 +53,59 @@ def stream_video_file(path: str):
 def get_audio_library():
     """Ses kitaplığındaki tüm parçaları döndürür."""
     return {"success": True, "tracks": TRACKS}
+
+
+@router.get("/api/audio-library/dynamic-search")
+def search_dynamic_audio_library(
+    q: str = "",
+    category: str = "story",
+    allow_cc_by: bool = True,
+    min_duration_ms: int = 25000,
+    limit: int = 10,
+):
+    """Openverse üzerinden ticari kullanıma uygun (CC0/PDM/CC-BY) dinamik müzik arar."""
+    try:
+        from src.dynamic_audio_provider import infer_mood_queries, search_openverse_audio
+    except ImportError:
+        from dynamic_audio_provider import infer_mood_queries, search_openverse_audio
+
+    eff_q = (q or "").strip()
+    if not eff_q:
+        inferred = infer_mood_queries(topic="", title="", category=category, duration_sec=35.0)
+        eff_q = inferred[0]["query"] if inferred else "cinematic instrumental music"
+
+    items = search_openverse_audio(
+        eff_q,
+        allow_cc_by=allow_cc_by,
+        min_duration_ms=min_duration_ms,
+        max_results=max(1, min(25, int(limit))),
+    )
+    cleaned = [
+        {
+            "id": it.get("id"),
+            "title": it.get("title"),
+            "creator": it.get("creator"),
+            "license": it.get("license"),
+            "license_version": it.get("license_version"),
+            "license_url": it.get("license_url"),
+            "foreign_landing_url": it.get("foreign_landing_url"),
+            "url": it.get("url"),
+            "duration_ms": it.get("duration"),
+            "source": it.get("source"),
+            "requires_attribution": bool(it.get("requires_attribution")),
+        }
+        for it in items
+    ]
+    return {"success": True, "query": eff_q, "count": len(cleaned), "tracks": cleaned}
+
+
+@router.get("/api/audio-library/history/{channel_id}")
+def get_dynamic_audio_history(channel_id: str):
+    """Kanal için son kullanılan müzik kimliklerini (tekrar önleme geçmişi) döndürür."""
+    try:
+        from src.dynamic_audio_provider import load_bgm_history
+    except ImportError:
+        from dynamic_audio_provider import load_bgm_history
+
+    hist = load_bgm_history()
+    return {"success": True, "channel_id": channel_id, "recent_track_ids": hist.get(channel_id, [])}

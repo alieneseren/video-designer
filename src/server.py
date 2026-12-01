@@ -10,17 +10,21 @@ import re
 import json
 import time
 import uuid
+import logging
 import threading
 from pathlib import Path
 from datetime import datetime
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Union
 from contextlib import contextmanager
 import shutil
-from fastapi import FastAPI, BackgroundTasks, HTTPException, UploadFile, File, Form, Body, Query
+
+logger = logging.getLogger("yt_oto.server")
+from fastapi import FastAPI, BackgroundTasks, HTTPException, UploadFile, File, Form, Body, Query, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel, Field
 
 # src/ modüllerini import edebilmek için src dizinini path'e ekle
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent  # files/
@@ -32,8 +36,42 @@ from video_generator import VideoGenerator
 from settings_manager import SettingsManager
 from main import run_channel
 from instagram_scheduler import InstagramScheduleStore
+from preflight_guard import PreflightValidationError, check_channel_avatar
 
 app = FastAPI(title="Video Üretim API")
+
+@app.exception_handler(PreflightValidationError)
+async def preflight_validation_exception_handler(request: Request, exc: PreflightValidationError):
+    return JSONResponse(
+        status_code=400,
+        content={"detail": str(exc), "error_code": "PREFLIGHT_AVATAR_MISSING"}
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def request_validation_exception_handler(request: Request, exc: RequestValidationError):
+    errs = exc.errors()
+    logger.warning(f"[422 VALIDATION] {request.method} {request.url.path} -> {errs[:5]}")
+    if request.url.path == "/api/stickman-folder/render":
+        missing_fields = {
+            str(error.get("loc", ())[-1])
+            for error in errs
+            if error.get("type") == "missing" and error.get("loc")
+        }
+        field_names = {
+            "channel_id": "kanal seçimi",
+            "title": "video başlığı",
+        }
+        missing_labels = [field_names.get(field, field) for field in sorted(missing_fields)]
+        if missing_labels:
+            detail = (
+                f"Üretim formunda gerekli alanlar eksik: {', '.join(missing_labels)}. "
+                "Dashboard'u Cmd+Shift+R ile yenileyin; kanalı seçip başlığı kontrol ettikten sonra tekrar deneyin."
+            )
+        else:
+            detail = "Üretim formundaki bilgiler geçersiz. Alanları kontrol edip tekrar deneyin."
+        return JSONResponse(status_code=422, content={"detail": detail, "errors": errs})
+    return JSONResponse(status_code=422, content={"detail": errs})
 
 class AutoGCWatchdog:
     """
@@ -42,6 +80,7 @@ class AutoGCWatchdog:
     arka planda bıraktığı bellek kalıntılarını render aralarında ve periyodik olarak temizler.
     """
     _running: bool = False
+    _stop_event = threading.Event()
     _last_cleanup: float = 0.0
     _total_cleanups: int = 0
     _last_gc_collected: int = 0
@@ -123,10 +162,12 @@ class AutoGCWatchdog:
         if cls._running:
             return
         cls._running = True
+        cls._stop_event.clear()
 
         def _sentinel_loop():
-            while cls._running:
-                time.sleep(interval_sec)
+            while cls._running and not cls._stop_event.is_set():
+                if cls._stop_event.wait(timeout=interval_sec):
+                    break
                 # Son temizlikten bu yana en az 180 saniye geçmişse koruma temizliği yap
                 if time.time() - cls._last_cleanup >= 180:
                     cls.clean(trigger="sentinel_timer")
@@ -134,6 +175,12 @@ class AutoGCWatchdog:
         t = threading.Thread(target=_sentinel_loop, daemon=True, name="AutoGCSentinelThread")
         t.start()
         print(f"[AUTO-GC] 🛡️ Akıllı bellek nöbetçisi arka planda başlatıldı (Periyot: {interval_sec}s).")
+
+    @classmethod
+    def stop_sentinel(cls):
+        """Arka plan nöbetçi iş parçacığını anında ve kilitlenmeden sonlandırır."""
+        cls._running = False
+        cls._stop_event.set()
 
     @classmethod
     def get_status(cls) -> dict:
@@ -171,12 +218,11 @@ def auto_gc_scope(trigger: str = "render_scope"):
         _clear_memory(trigger=f"{trigger}_scope_exit")
 
 
-AutoGCWatchdog.start_sentinel(interval_sec=300)
-
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
         "https://studio.youtube.com",
+        "https://gemini.google.com",
         "http://localhost:5173",
         "http://127.0.0.1:5173",
         "http://localhost:8000",
@@ -261,15 +307,18 @@ class TopicImportItem(BaseModel):
     konu: Optional[str] = None
     topic: Optional[str] = None
     name: Optional[str] = None
-    
-    yonergeler: Optional[str] = None
-    instructions: Optional[str] = None
-    yönerge: Optional[str] = None
-    instruction: Optional[str] = None
-    description: Optional[str] = None
+
+    yonergeler: Optional[Union[str, List[str]]] = None
+    instructions: Optional[Union[str, List[str]]] = None
+    yönerge: Optional[Union[str, List[str]]] = None
+    instruction: Optional[Union[str, List[str]]] = None
+    description: Optional[Union[str, List[str]]] = None
+    anahtar_kelimeler: Optional[Union[str, List[str]]] = None
+    keywords: Optional[Union[str, List[str]]] = None
+    notlar: Optional[Union[str, List[str]]] = None
     script: Optional[dict] = None
     images: Optional[dict] = None
-    notes: Optional[str] = None
+    notes: Optional[Union[str, List[str]]] = None
 
     class Config:
         extra = "allow"
@@ -514,7 +563,8 @@ async def verify_watermark_endpoint(file: UploadFile = File(...)):
 
 @app.get("/api/channels")
 def get_channels():
-    return ChannelManager().all_channels()
+    from routers.channels import get_channels as _get_channels
+    return _get_channels()
 
 @app.post("/api/channels")
 def add_channel(channel: ChannelSchema):
@@ -597,6 +647,57 @@ def update_channel(channel_id: str, channel: ChannelSchema):
         instagram_username=channel.instagram_username,
         instagram_user_id=channel.instagram_user_id,
     )
+
+@app.get("/api/channels/{channel_id}/characters")
+def get_channel_characters(channel_id: str):
+    """Kanalın 3D Blender karakter modellerini ve önizleme varlıklarını listeler."""
+    from stickman_engine.blender_character_forge import BlenderCharacterForge, TOPIC_ARCHETYPES
+    mgr = ChannelManager()
+    ch = mgr.get_channel(channel_id)
+    if not ch:
+        raise HTTPException(status_code=404, detail="Kanal bulunamadı.")
+    forge = BlenderCharacterForge()
+    topic = ch.get("topic_category", "default")
+    archetypes = TOPIC_ARCHETYPES.get(topic.lower(), TOPIC_ARCHETYPES["default"])
+
+    characters = {}
+    for arch in archetypes:
+        paths = forge.get_character_paths(channel_id, arch)
+        characters[arch] = {
+            "archetype": arch,
+            "exists": paths["blend"].exists() and paths["preview"].exists(),
+            "blend_path": str(paths["blend"]) if paths["blend"].exists() else None,
+            "preview_url": f"/api/characters/{channel_id}/{arch}/preview" if paths["preview"].exists() else None
+        }
+
+    return {
+        "channel_id": channel_id,
+        "topic_category": topic,
+        "blender_available": forge.is_available(),
+        "characters": characters
+    }
+
+
+@app.post("/api/channels/{channel_id}/characters/reforge")
+def reforge_channel_characters(channel_id: str, archetype: Optional[str] = None):
+    """Kanalın 3D Blender karakterlerini sıfırdan yeniden üretir."""
+    from stickman_engine.blender_character_forge import BlenderCharacterForge
+    mgr = ChannelManager()
+    ch = mgr.get_channel(channel_id)
+    if not ch:
+        raise HTTPException(status_code=404, detail="Kanal bulunamadı.")
+    forge = BlenderCharacterForge()
+    if not forge.is_available():
+        raise HTTPException(status_code=500, detail="Blender çalıştırılabilir dosyası bulunamadı.")
+
+    topic = ch.get("topic_category", "default")
+    if archetype:
+        res = forge.forge_character(channel_id=channel_id, archetype=archetype, force=True)
+        return {"success": True, "reforged": [archetype], "result": res}
+    else:
+        cast_res = forge.forge_channel_cast(channel_id=channel_id, topic_category=topic, force=True)
+        return {"success": True, "reforged_cast": cast_res}
+
 
 @app.delete("/api/channels/{channel_id}")
 def delete_channel(channel_id: str):
@@ -700,76 +801,9 @@ def delete_group(group_id: str):
 def get_channels_and_groups():
     """
     Eklenti ve Dashboard için birleşik liste.
-    Gruplara dahil olan münferit kanallar gizlenir, sadece Gruplar ve Bağımsız Kanallar listelenir.
-    Kanal ve grupların içerik planı ve kalan üretilmemiş konu sayıları da eklenir.
     """
-    from content_planner import ContentPlanner
-    mgr = ChannelManager()
-    all_chans = mgr.all_channels()
-    groups = mgr.all_groups()
-    grouped_ids = mgr.get_grouped_channel_ids()
-    output_dir = settings_mgr.get("output_dir", "output")
-
-    items = []
-    # 1. Grupları ekle
-    for g in groups:
-        member_channels = [mgr.get_channel(cid) for cid in g.get("channel_ids", []) if mgr.get_channel(cid)]
-        langs = [ch["language"] for ch in member_channels]
-        lang_str = "/".join(langs).upper() if langs else ""
-        grp_dir = Path(output_dir) / "groups" / g["id"]
-        grp_rows = []
-        try:
-            grp_planner = ContentPlanner(grp_dir)
-            grp_rows = grp_planner.get_plan()
-        except Exception:
-            pass
-        grp_unproduced = sum(1 for r in grp_rows if r.get("uretildi") != "Evet")
-        has_plan = len(grp_rows) > 0
-
-        items.append({
-            "type": "group",
-            "id": g["id"],
-            "group_id": g["id"],
-            "name": f"👥 [Grup] {g['name']} ({lang_str})",
-            "raw_name": g["name"],
-            "topic_category": g["topic_category"],
-            "channel_ids": g.get("channel_ids", []),
-            "languages": langs,
-            "shorts_mode": any(ch.get("shorts_mode", False) for ch in member_channels) if member_channels else True,
-            "has_plan": has_plan,
-            "unproduced_count": grp_unproduced,
-            "total_plan_count": len(grp_rows),
-        })
-
-    # 2. Yalnızca bağımsız (gruba dahil olmayan) kanalları ekle
-    for ch in all_chans:
-        if ch["channel_id"] not in grouped_ids:
-            ch_dir = Path(output_dir) / ch["channel_id"]
-            ch_rows = []
-            try:
-                ch_planner = ContentPlanner(ch_dir)
-                ch_rows = ch_planner.get_plan()
-            except Exception:
-                pass
-            ch_unproduced = sum(1 for r in ch_rows if r.get("uretildi") != "Evet")
-            has_plan = len(ch_rows) > 0
-
-            items.append({
-                "type": "channel",
-                "id": ch["channel_id"],
-                "channel_id": ch["channel_id"],
-                "name": f"{ch['name']} ({ch.get('language', 'en').upper()})",
-                "raw_name": ch["name"],
-                "topic_category": ch.get("topic_category", "space"),
-                "channel_ids": [ch["channel_id"]],
-                "languages": [ch.get("language", "en")],
-                "shorts_mode": ch.get("shorts_mode", False),
-                "has_plan": has_plan,
-                "unproduced_count": ch_unproduced,
-                "total_plan_count": len(ch_rows),
-            })
-
-    return items
+    from routers.channels import get_channels_and_groups as _get_channels_and_groups
+    return _get_channels_and_groups()
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -2071,6 +2105,9 @@ def run_channel_endpoint(
     if not mgr.get_channel(channel_id):
         raise HTTPException(status_code=404, detail="Kanal bulunamadı.")
 
+    # Preflight safety check: Avatar kontrolü (arka plana atmadan önce derhal fırlatılır)
+    check_channel_avatar(channel_id)
+
     exec_id = f"exec_{channel_id}_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
     executions[exec_id] = {
         "channel_id": channel_id,
@@ -2095,6 +2132,9 @@ def reproduce_planned_video(
     mgr = ChannelManager()
     if not mgr.get_channel(channel_id):
         raise HTTPException(status_code=404, detail="Kanal bulunamadı.")
+        
+    # Preflight safety check
+    check_channel_avatar(channel_id)
         
     output_dir = settings_mgr.get("output_dir", "output")
     channel_dir = Path(output_dir) / channel_id
@@ -2309,14 +2349,29 @@ def get_run_status(exec_id: str):
 # ═══════════════════════════════════════════════════════════════
 
 def _parse_metadata(folder: Path, channel_id: str = "", category: str = "") -> dict:
-    """metadata.json veya metadata.txt dosyasını parse eder."""
-    result = {"title": "", "description": "", "tags": [], "narration": "", "plan_id": "", "language": "en", "created_at": ""}
+    """metadata.json, meta.json, video_info.json veya metadata.txt dosyasını parse eder."""
+    result = {
+        "title": "",
+        "description": "",
+        "tags": [],
+        "narration": "",
+        "plan_id": "",
+        "language": "en",
+        "created_at": "",
+        "series_folder": None,
+        "series_title": None,
+        "episode_number": None,
+        "total_episodes": None,
+        "thumbnail_path": None,
+        "shorts_mode": None,
+    }
     
     json_path = folder / "metadata.json"
+    meta_json_path = folder / "meta.json"
     txt_path = folder / "metadata.txt"
     info_path = folder / "video_info.json"
     
-    # 1. JSON kontrolü
+    # 1. metadata.json kontrolü
     if json_path.exists():
         try:
             data = json.loads(json_path.read_text(encoding="utf-8"))
@@ -2327,8 +2382,48 @@ def _parse_metadata(folder: Path, channel_id: str = "", category: str = "") -> d
             result["plan_id"] = data.get("plan_id", "")
             result["language"] = data.get("language", "en")
             result["created_at"] = data.get("created_at", "")
+            result["series_folder"] = data.get("series_folder")
+            result["series_title"] = data.get("series_title")
+            result["episode_number"] = data.get("episode_number")
+            result["total_episodes"] = data.get("total_episodes")
+            result["thumbnail_path"] = data.get("thumbnail_path")
+            if "shorts_mode" in data:
+                result["shorts_mode"] = data.get("shorts_mode")
         except Exception as e:
             print(f"[META] JSON Parse hatası ({json_path}): {e}")
+
+    # 1b. Kodla Video Motoru meta.json kontrolü (eksik alanları tamamla)
+    if meta_json_path.exists():
+        try:
+            mdata = json.loads(meta_json_path.read_text(encoding="utf-8"))
+            if not result["title"]:
+                result["title"] = mdata.get("title", "")
+            if not result["description"]:
+                result["description"] = mdata.get("description", "") or mdata.get("desc", "")
+            if not result["tags"]:
+                result["tags"] = mdata.get("tags") or mdata.get("keywords") or []
+            if not result["narration"]:
+                result["narration"] = mdata.get("narration", "")
+            if not result["plan_id"] and mdata.get("row_id"):
+                result["plan_id"] = str(mdata.get("row_id"))
+            if mdata.get("language"):
+                result["language"] = mdata.get("language")
+            if not result["created_at"]:
+                result["created_at"] = mdata.get("created_at", "")
+            if not result["series_folder"]:
+                result["series_folder"] = mdata.get("series_folder")
+            if not result["series_title"]:
+                result["series_title"] = mdata.get("series_title")
+            if result["episode_number"] is None:
+                result["episode_number"] = mdata.get("episode_number")
+            if result["total_episodes"] is None:
+                result["total_episodes"] = mdata.get("total_episodes")
+            if not result["thumbnail_path"]:
+                result["thumbnail_path"] = mdata.get("thumbnail_path")
+            if result["shorts_mode"] is None and "shorts_mode" in mdata:
+                result["shorts_mode"] = mdata.get("shorts_mode")
+        except Exception as e:
+            print(f"[META] meta.json Parse hatası ({meta_json_path}): {e}")
             
     # 2. video_info.json kontrolü (eksik alanları tamamla)
     if info_path.exists():
@@ -2340,6 +2435,16 @@ def _parse_metadata(folder: Path, channel_id: str = "", category: str = "") -> d
                 result["description"] = vinfo.get("description", "") or vinfo.get("desc", "")
             if not result["tags"]:
                 result["tags"] = vinfo.get("tags", [])
+            if not result["series_folder"]:
+                result["series_folder"] = vinfo.get("series_folder")
+            if not result["series_title"]:
+                result["series_title"] = vinfo.get("series_title")
+            if result["episode_number"] is None:
+                result["episode_number"] = vinfo.get("episode_number")
+            if result["total_episodes"] is None:
+                result["total_episodes"] = vinfo.get("total_episodes")
+            if result["shorts_mode"] is None and "shorts_mode" in vinfo:
+                result["shorts_mode"] = vinfo.get("shorts_mode")
         except Exception:
             pass
 
@@ -2447,6 +2552,11 @@ def _parse_metadata(folder: Path, channel_id: str = "", category: str = "") -> d
 
 
 
+def _natural_subfolder_key(p: Path):
+    m = re.search(r"(\d+)$", p.name)
+    return (0, int(m.group(1)), p.name) if m else (1, 0, p.name)
+
+
 def _parse_video_folder(folder: Path, channel_id: str, category: str, out_path: Path, channel_map: dict, parent_folder_name: str = None):
     video_file = folder / "final.mp4"
     meta_parsed = _parse_metadata(folder, channel_id=channel_id, category=category)
@@ -2456,6 +2566,13 @@ def _parse_video_folder(folder: Path, channel_id: str, category: str, out_path: 
     if info_file.exists():
         try:
             extra = json.loads(info_file.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+
+    series_meta = {}
+    if parent_folder_name and (folder.parent / "series_meta.json").exists():
+        try:
+            series_meta = json.loads((folder.parent / "series_meta.json").read_text(encoding="utf-8"))
         except Exception:
             pass
             
@@ -2483,20 +2600,55 @@ def _parse_video_folder(folder: Path, channel_id: str, category: str, out_path: 
         created_dt = ""
         
     created_at = meta_parsed.get("created_at") or created_dt
+
+    thumb_path = None
+    thumb_url = None
+    for cand_thumb in ("thumbnail.jpg", "thumbnail.png"):
+        tp = folder / cand_thumb
+        if tp.exists() and tp.is_file():
+            thumb_path = str(tp)
+            thumb_url = f"/output/{folder_name}/{cand_thumb}"
+            break
+
+    ep_num = meta_parsed.get("episode_number")
+    if ep_num is None and folder.name.startswith(("bolum_", "part_")):
+        m_ep = re.search(r"(\d+)$", folder.name)
+        if m_ep:
+            ep_num = int(m_ep.group(1))
+
+    resolved_shorts = extra.get("shorts_mode")
+    if resolved_shorts is None:
+        resolved_shorts = meta_parsed.get("shorts_mode")
+    if resolved_shorts is None:
+        resolved_shorts = (
+            series_meta.get("is_vertical")
+            if "is_vertical" in series_meta
+            else (
+                (parent_folder_name is not None and not folder.name.startswith(("bolum_", "part_")))
+                or ("shorts_" in folder.name)
+            )
+        )
     
     return {
         "folder": folder_name,
+        "parent_folder": parent_folder_name,
         "folder_path": str(folder),
         "video_path": str(video_file),
+        "thumbnail_path": thumb_path,
+        "thumbnail_url": thumb_url,
         "title": meta_parsed["title"],
         "description": meta_parsed["description"],
         "tags": meta_parsed["tags"],
         "narration": meta_parsed["narration"],
         "plan_id": meta_parsed["plan_id"],
         "language": meta_parsed["language"],
+        "series_folder": meta_parsed.get("series_folder") or series_meta.get("series_folder") or parent_folder_name,
+        "series_title": meta_parsed.get("series_title") or series_meta.get("series_title"),
+        "episode_number": ep_num,
+        "total_episodes": meta_parsed.get("total_episodes") or series_meta.get("total_episodes"),
         "channel_id": channel_id,
         "channel_name": channel_map.get(channel_id, channel_id),
-        "shorts_mode": extra.get("shorts_mode", False) or (parent_folder_name is not None) or ("shorts_" in folder.name),
+        "shorts_mode": bool(resolved_shorts),
         "transition": extra.get("transition", "fade"),
         "resolution": extra.get("resolution", ""),
         "duration_sec": extra.get("duration_sec", 0.0),
@@ -2546,12 +2698,19 @@ def list_output_videos():
                     if video_file.exists():
                         videos.append(_parse_video_folder(folder, channel_folder.name, category, out_path, channel_map))
                         
-                    # Uzun videonun altındaki alt Shorts klasörlerini (shorts_*) tara
-                    for subfolder in folder.iterdir():
-                        if subfolder.is_dir() and subfolder.name.startswith("shorts_"):
-                            sub_video_file = subfolder / "final.mp4"
-                            if sub_video_file.exists():
-                                videos.append(_parse_video_folder(subfolder, channel_folder.name, category, out_path, channel_map, parent_folder_name=folder.name))
+                    # Alt Shorts (shorts_*) veya Çok Bölümlü Hikaye Serisi (bolum_*/part_*) klasörlerini tara
+                    has_series_meta = (folder / "series_meta.json").exists()
+                    sub_candidates = [
+                        sf for sf in folder.iterdir()
+                        if sf.is_dir() and (
+                            sf.name.startswith(("shorts_", "bolum_", "part_"))
+                            or (has_series_meta and (sf / "final.mp4").exists())
+                        )
+                    ]
+                    for subfolder in sorted(sub_candidates, key=_natural_subfolder_key):
+                        sub_video_file = subfolder / "final.mp4"
+                        if sub_video_file.exists():
+                            videos.append(_parse_video_folder(subfolder, channel_folder.name, category, out_path, channel_map, parent_folder_name=folder.name))
 
     # 2. Eski yapıyı tara (doğrudan output/ altındaki video klasörleri)
     for folder in out_path.iterdir():
@@ -2627,7 +2786,7 @@ def list_output_videos():
 
 @app.post("/api/output/{folder_name:path}/archive")
 def archive_video(folder_name: str):
-    """Video klasörünü yuklenecek/ altından yuklenen/ altına taşır."""
+    """Video klasörünü yuklenecek/ altından yuklenen/ altına taşır (seri alt klasörlerini koruyarak)."""
     output_dir = settings_mgr.get("output_dir", "output")
     folder     = Path(output_dir) / folder_name
     if not folder.exists():
@@ -2639,19 +2798,37 @@ def archive_video(folder_name: str):
         folder_basename = parts[2]
         dest_parent = Path(output_dir) / channel_id / "yuklenen"
         dest_parent.mkdir(parents=True, exist_ok=True)
-        dest_folder = dest_parent / folder_basename
-        
-        if dest_folder.exists():
-            import shutil
-            shutil.rmtree(dest_folder)
-            
-        folder.rename(dest_folder)
+
+        if len(parts) >= 4:
+            # Tekil bölüm (ör. ch/yuklenecek/hikaye_xxx/bolum_1) -> kardeş bölümleri ezmeden taşı
+            dest_series = dest_parent / folder_basename
+            dest_series.mkdir(parents=True, exist_ok=True)
+            src_series = folder.parent
+            if (src_series / "series_meta.json").exists() and not (dest_series / "series_meta.json").exists():
+                shutil.copy2(str(src_series / "series_meta.json"), str(dest_series / "series_meta.json"))
+            sub_rel = Path(*parts[3:])
+            dest_folder = dest_series / sub_rel
+            dest_folder.parent.mkdir(parents=True, exist_ok=True)
+            if dest_folder.exists():
+                shutil.rmtree(dest_folder)
+            folder.rename(dest_folder)
+            # Kaynak seri klasöründe başka bölüm kalmadıysa boş kapsayıcıyı temizle
+            remaining_eps = [d for d in src_series.iterdir() if d.is_dir() and (d / "final.mp4").exists()] if src_series.exists() else []
+            if src_series.exists() and not remaining_eps:
+                shutil.rmtree(src_series, ignore_errors=True)
+            new_folder_name = f"{channel_id}/yuklenen/{folder_basename}/{sub_rel.as_posix()}"
+        else:
+            dest_folder = dest_parent / folder_basename
+            if dest_folder.exists():
+                shutil.rmtree(dest_folder)
+            folder.rename(dest_folder)
+            new_folder_name = f"{channel_id}/yuklenen/{folder_basename}"
+
         try:
             from retention_manager import tag_archived_folder
             tag_archived_folder(dest_folder, retention_days=20)
         except Exception:
             pass
-        new_folder_name = f"{channel_id}/yuklenen/{folder_basename}"
         return {"success": True, "folder": new_folder_name, "archived": True}
     else:
         (folder / ".archived").touch()
@@ -2675,21 +2852,79 @@ def unarchive_video(folder_name: str):
         folder_basename = parts[2]
         dest_parent = Path(output_dir) / channel_id / "yuklenecek"
         dest_parent.mkdir(parents=True, exist_ok=True)
-        dest_folder = dest_parent / folder_basename
-        
-        if folder.exists():
+
+        if not folder.exists():
+            raise HTTPException(status_code=404, detail="Klasör bulunamadı.")
+
+        if len(parts) >= 4:
+            dest_series = dest_parent / folder_basename
+            dest_series.mkdir(parents=True, exist_ok=True)
+            src_series = folder.parent
+            if (src_series / "series_meta.json").exists() and not (dest_series / "series_meta.json").exists():
+                shutil.copy2(str(src_series / "series_meta.json"), str(dest_series / "series_meta.json"))
+            sub_rel = Path(*parts[3:])
+            dest_folder = dest_series / sub_rel
+            dest_folder.parent.mkdir(parents=True, exist_ok=True)
             if dest_folder.exists():
-                import shutil
+                shutil.rmtree(dest_folder)
+            folder.rename(dest_folder)
+            new_folder_name = f"{channel_id}/yuklenecek/{folder_basename}/{sub_rel.as_posix()}"
+        else:
+            dest_folder = dest_parent / folder_basename
+            if dest_folder.exists():
                 shutil.rmtree(dest_folder)
             folder.rename(dest_folder)
             new_folder_name = f"{channel_id}/yuklenecek/{folder_basename}"
-            return {"success": True, "folder": new_folder_name, "archived": False}
-        raise HTTPException(status_code=404, detail="Klasör bulunamadı.")
+        return {"success": True, "folder": new_folder_name, "archived": False}
     else:
         flag_file = folder / ".archived"
         if flag_file.exists():
             flag_file.unlink()
         return {"success": True, "folder": folder_name, "archived": False}
+
+
+@app.patch("/api/output/{folder_name:path}/metadata")
+def update_output_metadata(folder_name: str, payload: dict = Body(...)):
+    """Yüklenecek/yuklenen bir video veya seri bölümünün başlık, açıklama ve etiketlerini diske kaydeder."""
+    from urllib.parse import unquote
+    output_dir = Path(settings_mgr.get("output_dir", "output")).resolve()
+    rel = unquote(folder_name).lstrip("/")
+    folder = (output_dir / rel).resolve()
+    if output_dir not in folder.parents and folder != output_dir:
+        raise HTTPException(status_code=400, detail="Geçersiz klasör yolu.")
+    if not folder.exists() or not folder.is_dir():
+        raise HTTPException(status_code=404, detail=f"Klasör bulunamadı: {folder_name}")
+
+    updated_fields: Dict[str, Any] = {}
+    if "title" in payload and payload["title"] is not None:
+        updated_fields["title"] = str(payload["title"]).strip()[:100]
+    if "description" in payload and payload["description"] is not None:
+        updated_fields["description"] = str(payload["description"]).strip()[:5000]
+    if "tags" in payload and payload["tags"] is not None:
+        raw_tags = payload["tags"]
+        if isinstance(raw_tags, str):
+            tags_clean = [t.strip() for t in raw_tags.split(",") if t.strip()]
+        elif isinstance(raw_tags, list):
+            tags_clean = [str(t).strip() for t in raw_tags if str(t).strip()]
+        else:
+            tags_clean = []
+        updated_fields["tags"] = tags_clean
+
+    for fname in ("metadata.json", "meta.json", "video_info.json"):
+        fpath = folder / fname
+        if fpath.exists() or fname == "metadata.json":
+            existing = {}
+            if fpath.exists():
+                try:
+                    existing = json.loads(fpath.read_text(encoding="utf-8"))
+                except Exception:
+                    existing = {}
+            existing.update(updated_fields)
+            if fname == "meta.json" and "tags" in updated_fields:
+                existing["keywords"] = updated_fields["tags"]
+            fpath.write_text(json.dumps(existing, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    return {"success": True, "folder": folder_name, **updated_fields}
 
 
 @app.post("/api/output/{folder_name:path}/status")
@@ -2730,8 +2965,11 @@ def update_upload_status(folder_name: str, payload: dict):
     parts = Path(folder_name).parts
     channel_id = parts[0] if len(parts) >= 1 else ""
     
-    # Parent klasör yolunu bul (eğer alt Shorts ise)
-    if len(parts) >= 4 and parts[3].startswith("shorts_"):
+    # Parent klasör yolunu bul (eğer alt Shorts veya seri bölümü ise)
+    if len(parts) >= 4 and (
+        parts[3].startswith(("shorts_", "bolum_", "part_"))
+        or (Path(output_dir) / parts[0] / parts[1] / parts[2] / "series_meta.json").exists()
+    ):
         parent_folder = Path(output_dir) / parts[0] / parts[1] / parts[2]
     else:
         parent_folder = folder
@@ -2766,21 +3004,24 @@ def update_upload_status(folder_name: str, payload: dict):
                 return False
         return True
 
-    # Bütün grubu kontrol et
+    # Bütün grubu / seriyi kontrol et
     is_group_completed = False
     if len(parts) >= 3 and parts[1] == "yuklenecek":
-        # 1. Asıl videoyu kontrol et
-        parent_info = parent_folder / "video_info.json"
-        if is_item_all_uploaded(parent_info):
-            # 2. Tüm alt Shorts'ları kontrol et
-            all_shorts_done = True
-            for sub in parent_folder.iterdir():
-                if sub.is_dir() and sub.name.startswith("shorts_"):
-                    if not is_item_all_uploaded(sub / "video_info.json"):
-                        all_shorts_done = False
-                        break
-            if all_shorts_done:
-                is_group_completed = True
+        has_parent_video = (parent_folder / "final.mp4").exists()
+        child_dirs = [
+            sub for sub in parent_folder.iterdir()
+            if sub.is_dir() and (
+                sub.name.startswith(("shorts_", "bolum_", "part_"))
+                or (sub / "final.mp4").exists()
+            )
+        ]
+        if has_parent_video:
+            parent_info = parent_folder / "video_info.json"
+            if is_item_all_uploaded(parent_info):
+                is_group_completed = all(is_item_all_uploaded(sub / "video_info.json") for sub in child_dirs)
+        elif child_dirs:
+            # Saf seri kapsayıcısı (ör. hikaye_xxx/bolum_1..N) -> tüm bölümler yüklendiğinde seriyi arşivle
+            is_group_completed = all(is_item_all_uploaded(sub / "video_info.json") for sub in child_dirs)
 
     if is_group_completed:
         # Tüm grup bitti! Parent klasörünü 'yuklenen' altına taşı
@@ -3672,6 +3913,1073 @@ def create_shorts_from_folder(channel_id: str, payload: CreateShortsFromFolderPa
 
 
 # ═══════════════════════════════════════════════════════════════
+# STREAMPULSE CLIPPER (6GTAMES & CANLI YAYIN / VİDEO KESİT MOTORU)
+# ═══════════════════════════════════════════════════════════════
+
+class StreamClipPayload(BaseModel):
+    video_url: str
+    mode: str = "epic_sports"  # "epic_sports" | "absurd_parody"
+    topic_hint: Optional[str] = None
+    ai_source: str = "auto"
+    max_clips: int = 0  # 0 = All detected bursts automatically
+    pre_roll: float = 25.0
+    post_roll: float = 15.0
+    mask_facecam: bool = True
+
+
+class CodeVideoPayload(BaseModel):
+    channel_id: str = "6gtames"
+    group_id: Optional[str] = None
+    row_id: Optional[Union[str, int]] = None
+    language: Optional[str] = None
+    prompt_topic: Optional[str] = ""
+    plan_title: Optional[str] = None
+    keywords: Optional[Union[str, List[str]]] = None
+    bgm_track: Optional[str] = None
+    bgm_level: str = "balanced"  # "balanced" | "subtle" | "off"
+    show_subtitles: bool = True
+    media_mode: str = "auto"  # "auto" | "web" | "gemini_ai" | "none"
+    custom_images: Optional[Dict[str, str]] = None
+    style_preset: str = "visual_explainer"
+    code: Optional[str] = None
+    voice_text: Optional[str] = None
+    is_vertical: bool = True
+    fps: Union[int, float] = 60
+    duration_sec: float = 30.0
+    voice_clone_id: Optional[str] = "vc_1792868444"
+    series_folder: Optional[str] = None
+    series_title: Optional[str] = None
+    episode_number: Optional[int] = None
+    total_episodes: Optional[int] = None
+    seo_description: Optional[str] = None
+    seo_tags: Optional[Union[List[str], str]] = None
+    visual_engine: Optional[str] = "auto"
+    blender_code: Optional[str] = None
+    presentation_mode: Optional[str] = None
+    use_story_voice_cast: Optional[bool] = None
+    narration_style: Optional[str] = None
+    interactive_choice_ending: Optional[bool] = None
+    custom_sets: Optional[Union[Dict[str, Any], List[Any]]] = None
+    scene_beats: Optional[Union[List[Any], Dict[str, Any]]] = None
+    storyboard_override: Optional[Any] = None
+
+
+def _normalize_code_video_payload_fields(payload: CodeVideoPayload) -> Dict[str, Any]:
+    """Coerces flexible LLM-supplied fields (list custom_sets, string scene_beats, array cast/keywords) cleanly."""
+    prompt_topic = (payload.prompt_topic or payload.plan_title or "3D Animasyon Hikaye").strip()
+    row_id = str(payload.row_id) if payload.row_id is not None and str(payload.row_id).strip() else None
+
+    if isinstance(payload.keywords, list):
+        keywords: Optional[str] = ", ".join(str(x).strip() for x in payload.keywords if str(x).strip()) or None
+    else:
+        keywords = payload.keywords
+
+    if isinstance(payload.seo_tags, str):
+        seo_tags: Optional[List[str]] = [s.strip() for s in payload.seo_tags.split(",") if s.strip()] or None
+    elif isinstance(payload.seo_tags, list):
+        seo_tags = [str(s).strip() for s in payload.seo_tags if str(s).strip()] or None
+    else:
+        seo_tags = None
+
+    raw_cs = payload.custom_sets
+    norm_custom_sets: Optional[Dict[str, Any]] = None
+    if isinstance(raw_cs, dict):
+        norm_custom_sets = raw_cs
+    elif isinstance(raw_cs, list):
+        mapped: Dict[str, Any] = {}
+        for idx, item in enumerate(raw_cs):
+            if isinstance(item, dict):
+                key = str(item.get("id") or item.get("name") or f"custom_set_{idx + 1}").strip()
+                mapped[key] = item
+        norm_custom_sets = mapped or None
+
+    raw_sb = payload.scene_beats
+    norm_scene_beats: Optional[List[Dict[str, Any]]] = None
+    if isinstance(raw_sb, list):
+        beats_out: List[Dict[str, Any]] = []
+        for item in raw_sb:
+            if isinstance(item, dict):
+                beats_out.append(item)
+            elif isinstance(item, str) and item.strip():
+                beats_out.append({"description": item.strip()})
+        norm_scene_beats = beats_out or None
+
+    raw_ov = payload.storyboard_override
+    norm_override: Optional[Dict[str, Any]] = None
+    if isinstance(raw_ov, dict):
+        norm_override = dict(raw_ov)
+        if isinstance(norm_override.get("cast"), list):
+            cast_dict: Dict[str, Any] = {}
+            for idx, entry in enumerate(norm_override["cast"]):
+                if isinstance(entry, dict):
+                    rk = str(entry.get("role") or entry.get("name") or f"actor_{idx + 1}").strip()
+                    cast_dict[rk] = {k: v for k, v in entry.items() if k != "role"}
+            norm_override["cast"] = cast_dict
+        if isinstance(norm_override.get("custom_sets"), list):
+            cs_ov: Dict[str, Any] = {}
+            for idx, item in enumerate(norm_override["custom_sets"]):
+                if isinstance(item, dict):
+                    ck = str(item.get("id") or item.get("name") or f"custom_set_{idx + 1}").strip()
+                    cs_ov[ck] = item
+            norm_override["custom_sets"] = cs_ov
+
+    return {
+        "row_id": row_id,
+        "prompt_topic": prompt_topic,
+        "keywords": keywords,
+        "fps": int(round(float(payload.fps or 60))),
+        "seo_tags": seo_tags,
+        "custom_sets": norm_custom_sets,
+        "scene_beats": norm_scene_beats,
+        "storyboard_override": norm_override,
+    }
+
+
+_pending_stream_scripts: Dict[str, Any] = {}
+
+
+def run_code_to_video_task(channel_id: str, exec_id: str, payload: CodeVideoPayload):
+    try:
+        from src.modules.code_to_video.engine import CodeToVideoEngine
+        engine = CodeToVideoEngine()
+        norm = _normalize_code_video_payload_fields(payload)
+
+        def on_prog(msg: str, pct: int):
+            executions[exec_id] = {
+                "channel_id": channel_id,
+                "status": "running",
+                "message": msg,
+                "progress": pct,
+                "timestamp": datetime.now().isoformat(),
+            }
+            logger.info(f"[{exec_id}] {pct}% - {msg}")
+
+        res = engine.render_code_video(
+            channel_id=channel_id,
+            group_id=payload.group_id,
+            row_id=norm["row_id"],
+            language=payload.language,
+            prompt_topic=norm["prompt_topic"],
+            plan_title=payload.plan_title,
+            keywords=norm["keywords"],
+            bgm_track=payload.bgm_track,
+            media_mode=payload.media_mode,
+            custom_images=payload.custom_images,
+            style_preset=payload.style_preset,
+            code=payload.code,
+            voice_text=payload.voice_text,
+            is_vertical=payload.is_vertical,
+            fps=norm["fps"],
+            duration_sec=payload.duration_sec,
+            voice_clone_id=payload.voice_clone_id or "vc_1792868444",
+            progress_cb=on_prog,
+            bgm_level=payload.bgm_level or "balanced",
+            show_subtitles=payload.show_subtitles,
+            series_folder=payload.series_folder,
+            series_title=payload.series_title,
+            episode_number=payload.episode_number,
+            total_episodes=payload.total_episodes,
+            seo_description=payload.seo_description,
+            seo_tags=norm["seo_tags"],
+            visual_engine=payload.visual_engine or "auto",
+            blender_code=payload.blender_code,
+            presentation_mode=payload.presentation_mode,
+            use_story_voice_cast=payload.use_story_voice_cast,
+            narration_style=payload.narration_style,
+            interactive_choice_ending=payload.interactive_choice_ending,
+            custom_sets=norm["custom_sets"],
+            scene_beats=norm["scene_beats"],
+            storyboard_override=norm["storyboard_override"],
+        )
+
+        executions[exec_id] = {
+            "channel_id": channel_id,
+            "status": "success",
+            "message": "✅ Kodla video derlendi ve 'Yüklenecek'e aktarıldı!",
+            "progress": 100,
+            "timestamp": datetime.now().isoformat(),
+            "result": res,
+        }
+    except Exception as e:
+        error_type = getattr(e, "error_type", "render_error")
+        error_detail = getattr(e, "error_detail", str(e))
+        executions[exec_id] = {
+            "channel_id": channel_id,
+            "status": "failed",
+            "message": f"Derleme hatası: {str(e)}",
+            "error_type": error_type,
+            "error_detail": error_detail,
+            "progress": 0,
+            "timestamp": datetime.now().isoformat(),
+        }
+        logger.exception(f"[{exec_id}] Code to video failed: {e}")
+
+
+def run_stream_clip_production_task(
+    channel_id: str,
+    exec_id: str,
+    payload: StreamClipPayload,
+):
+    try:
+        from src.modules.stream_clipper.pipeline_bridge import PipelineBridge
+        from src.modules.stream_clipper.narrative_engine import NarrativeMode
+
+        narrative_mode = (
+            NarrativeMode.ABSURD_PARODY
+            if payload.mode == "absurd_parody"
+            else NarrativeMode.EPIC_SPORTS
+        )
+
+        bridge = PipelineBridge(channel_id=channel_id)
+
+        def on_progress(msg: str, pct: int):
+            executions[exec_id] = {
+                "channel_id": channel_id,
+                "status": "running",
+                "message": msg,
+                "progress": pct,
+                "timestamp": datetime.now().isoformat(),
+            }
+            logger.info(f"[{exec_id}] {pct}% - {msg}")
+
+        results = bridge.process_url_to_multi_clips(
+            video_url=payload.video_url,
+            mode=narrative_mode,
+            topic_hint=payload.topic_hint,
+            max_clips=payload.max_clips,
+            pre_roll=payload.pre_roll,
+            post_roll=payload.post_roll,
+            mask_facecam=payload.mask_facecam,
+            progress_cb=on_progress,
+        )
+
+        clips_count = len(results)
+        primary_res = results[0] if results else {}
+
+        executions[exec_id] = {
+            "channel_id": channel_id,
+            "status": "success",
+            "message": f"✅ {clips_count} adet Shorts başarıyla üretildi ve 'Yüklenecek'e teslim edildi!",
+            "progress": 100,
+            "timestamp": datetime.now().isoformat(),
+            "result": primary_res,
+            "all_results": results,
+            "clips_count": clips_count,
+        }
+    except Exception as e:
+        executions[exec_id] = {
+            "channel_id": channel_id,
+            "status": "failed",
+            "message": f"Üretim hatası: {str(e)}",
+            "progress": 0,
+            "timestamp": datetime.now().isoformat(),
+        }
+        logger.exception(f"[{exec_id}] Stream clip production failed: {e}")
+
+
+@app.post("/api/channels/{channel_id}/stream-clip")
+def trigger_stream_clip(channel_id: str, payload: StreamClipPayload, background_tasks: BackgroundTasks):
+    mgr = ChannelManager()
+    channel = mgr.get_channel(channel_id)
+    if not channel:
+        raise HTTPException(status_code=404, detail="Kanal bulunamadı.")
+
+    exec_id = f"exec_stream_clip_{channel_id}_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+    executions[exec_id] = {
+        "channel_id": channel_id,
+        "status": "pending",
+        "message": "StreamPulse canlı yayın / video kesit analizi başlatılıyor...",
+        "progress": 5,
+        "timestamp": datetime.now().isoformat(),
+    }
+
+    background_tasks.add_task(
+        run_stream_clip_production_task,
+        channel_id=channel_id,
+        exec_id=exec_id,
+        payload=payload,
+    )
+
+    return {
+        "success": True,
+        "exec_id": exec_id,
+        "message": "StreamPulse kesit analizi ve üretimi başlatıldı."
+    }
+
+
+@app.get("/api/stream-clipper/pending-scripts")
+def get_pending_stream_scripts():
+    """Gemini Web eklentisinin bekleyen senaryo isteklerini çekmesi için."""
+    return {"pending": list(_pending_stream_scripts.values())}
+
+
+@app.post("/api/stream-clipper/submit-script")
+def submit_stream_script(payload: dict):
+    """Gemini Web eklentisinden gelen senaryoyu kaydeder."""
+    req_id = payload.get("request_id")
+    if req_id and req_id in _pending_stream_scripts:
+        _pending_stream_scripts[req_id]["completed_script"] = payload.get("script")
+        _pending_stream_scripts[req_id]["status"] = "completed"
+        return {"success": True}
+    return {"success": False, "message": "Geçersiz veya süresi dolmuş istek."}
+
+
+# ═══════════════════════════════════════════════════════════════
+# KODLA VİDEO STÜDYOSU (REMOTION & REACT CODE-TO-VIDEO)
+# ═══════════════════════════════════════════════════════════════
+
+@app.post("/api/code-to-video/render")
+def trigger_code_to_video(payload: CodeVideoPayload, background_tasks: BackgroundTasks):
+    channel_id = payload.channel_id or "6gtames"
+    exec_id = f"exec_code_vid_{channel_id}_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+
+    executions[exec_id] = {
+        "channel_id": channel_id,
+        "status": "pending",
+        "message": "Kodla video derleme ortamı hazırlanıyor...",
+        "progress": 5,
+        "timestamp": datetime.now().isoformat(),
+    }
+
+    background_tasks.add_task(
+        run_code_to_video_task,
+        channel_id=channel_id,
+        exec_id=exec_id,
+        payload=payload,
+    )
+
+    return {
+        "success": True,
+        "exec_id": exec_id,
+        "message": "Kodla video derleme görevi başlatıldı."
+    }
+
+
+@app.get("/api/code-to-video/presets")
+def get_code_video_presets():
+    from src.modules.code_to_video.engine import PRESETS
+    return {"presets": PRESETS}
+
+
+@app.get("/api/code-to-video/status/{exec_id}")
+def get_code_video_status(exec_id: str):
+    item = executions.get(exec_id)
+    if not item:
+        raise HTTPException(status_code=404, detail="Görev bulunamadı.")
+    return item
+
+
+class StickmanFolderInspectPayload(BaseModel):
+    project_dir: str
+
+
+class StickmanFolderRenderPayload(BaseModel):
+    project_dir: str
+    channel_id: str
+    voice_map: Dict[str, str]
+    title: str = Field(min_length=1, max_length=100)
+    description: str = Field(default="", max_length=5000)
+    tags: List[str] = Field(default_factory=list, max_length=30)
+    language: str = "tr"
+
+
+@app.post("/api/stickman-folder/inspect")
+def inspect_stickman_folder(payload: StickmanFolderInspectPayload):
+    """Remotion çöp adam klasörünü okur ve uygun klon ses önerileri döner."""
+    try:
+        from src.stickman_engine.remotion_folder_studio import inspect_project
+        from src.voice_clone_manager import VoiceCloneManager
+    except ImportError:
+        from stickman_engine.remotion_folder_studio import inspect_project
+        from voice_clone_manager import VoiceCloneManager
+
+    manager = VoiceCloneManager()
+    clones = manager.list_clones()
+    for clone in clones:
+        clone["voice_prompt_available"] = any(
+            path and Path(str(path)).is_file()
+            for path in (clone.get("voice_pt_path"), clone.get("voice_wav_path"))
+        )
+    active = manager.get_active_clone()
+    try:
+        return inspect_project(
+            payload.project_dir,
+            clones,
+            str(active.get("id") or "") if active else "",
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/stickman-folder/render")
+def render_stickman_folder(payload: StickmanFolderRenderPayload, background_tasks: BackgroundTasks):
+    """Klasör projesini seçilen yerel klon seslerle arka planda render eder."""
+    if not payload.voice_map:
+        raise HTTPException(status_code=400, detail="En az bir konuşmacı için klon sesi seçilmelidir.")
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", payload.channel_id):
+        raise HTTPException(status_code=400, detail="Geçerli bir kanal seçilmelidir.")
+    channel = ChannelManager().get_channel(payload.channel_id)
+    if not channel:
+        raise HTTPException(status_code=404, detail="Seçilen kanal bulunamadı.")
+    if not payload.title.strip():
+        raise HTTPException(status_code=400, detail="Yükleme başlığı boş olamaz.")
+    exec_id = f"stickman_folder_{uuid.uuid4().hex[:10]}"
+    executions[exec_id] = {
+        "status": "pending",
+        "progress": 0,
+        "message": "Stickman projesi kuyruğa alındı.",
+        "timestamp": datetime.now().isoformat(),
+    }
+
+    def _render_task():
+        executions[exec_id]["status"] = "running"
+
+        def update_progress(percent: int, message: str):
+            executions[exec_id]["progress"] = percent
+            executions[exec_id]["message"] = message
+
+        try:
+            try:
+                from src.stickman_engine.remotion_folder_studio import render_project
+            except ImportError:
+                from stickman_engine.remotion_folder_studio import render_project
+            result = render_project(
+                project_dir=payload.project_dir,
+                voice_map=payload.voice_map,
+                language=payload.language,
+                channel_id=payload.channel_id,
+                channel_info=channel,
+                upload_metadata={
+                    "title": payload.title,
+                    "description": payload.description,
+                    "tags": payload.tags,
+                },
+                progress=update_progress,
+            )
+            executions[exec_id]["status"] = "success"
+            executions[exec_id]["result"] = result
+            executions[exec_id]["video_path"] = result["video_path"]
+            executions[exec_id]["output_dir"] = result["output_dir"]
+            executions[exec_id]["missing_optional_sfx"] = result.get("missing_optional_sfx", [])
+            executions[exec_id]["message"] = f"Video oluşturuldu ({result['size_mb']} MB)."
+        except Exception as exc:
+            executions[exec_id]["status"] = "failed"
+            executions[exec_id]["error"] = str(exc)
+            executions[exec_id]["message"] = f"Stickman video üretimi başarısız: {exc}"
+
+    background_tasks.add_task(_render_task)
+    return {"success": True, "exec_id": exec_id, "status": "pending"}
+
+
+class SplitStoryPayload(BaseModel):
+    channel_id: Optional[str] = None
+    title: Optional[str] = ""
+    raw_text: str
+    episode_count: int = 3
+    target_duration_sec: int = 60
+    language: Optional[str] = "tr"
+    keywords: Optional[str] = ""
+    narration_style: Optional[str] = "staccato_hud_ab"
+    interactive_choice_ending: bool = True
+    previous_choice_note: Optional[str] = ""
+
+
+@app.post("/api/code-to-video/parse-story-file")
+async def parse_code_story_file(file: UploadFile = File(...)):
+    """Yerel .txt, .md, macOS TextEdit .rtf veya .docx dosyasından temiz hikaye metni okur."""
+    from src.modules.code_to_video.story_series import extract_text_from_upload
+    raw_bytes = await file.read()
+    if len(raw_bytes) > 15 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Dosya boyutu 15 MB sınırını aşıyor.")
+    try:
+        parsed = extract_text_from_upload(file.filename or "hikaye.txt", raw_bytes)
+        return {"success": True, **parsed}
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err))
+    except Exception as exc:
+        logger.exception(f"[STORY-SERIES] File parse failed: {exc}")
+        raise HTTPException(status_code=500, detail=f"Dosya çözümlenemedi: {exc}")
+
+
+@app.post("/api/code-to-video/split-story")
+def split_code_story(payload: SplitStoryPayload):
+    """Ham hikaye metnini hibrit akıllı bölücü ile 1–10 bölüme + SEO paketine ayırır."""
+    from src.modules.code_to_video.story_series import split_story_hybrid
+    ch_name = ""
+    ch_handle = ""
+    ch_style = None
+    lang = payload.language or "tr"
+    if payload.channel_id:
+        ch = ChannelManager().get_channel(payload.channel_id)
+        if ch:
+            ch_name = ch.get("name", "")
+            ch_handle = ch.get("youtube_handle", "")
+            ch_style = ch.get("code_video_style")
+            lang = payload.language or ch.get("language", "tr")
+    try:
+        result = split_story_hybrid(
+            raw_text=payload.raw_text,
+            episode_count=payload.episode_count,
+            title=payload.title or "",
+            language=lang,
+            channel_name=ch_name,
+            channel_handle=ch_handle,
+            channel_style=ch_style,
+            keywords=payload.keywords or "",
+            target_duration_sec=payload.target_duration_sec,
+            narration_style=payload.narration_style or "staccato_hud_ab",
+            interactive_choice_ending=payload.interactive_choice_ending,
+            previous_choice_note=payload.previous_choice_note or "",
+        )
+        return {"success": True, **result}
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err))
+    except Exception as exc:
+        logger.exception(f"[STORY-SERIES] Split failed: {exc}")
+        raise HTTPException(status_code=500, detail=f"Bölümleme hatası: {exc}")
+
+
+def _build_backend_episode_tsx(ep: dict, art_bible: str, series_title: str, preset: str) -> str:
+    """Builds a safe storybook_noir Remotion VideoConfig wrapper for backend-rendered story episodes."""
+    safe_title = json.dumps(ep.get("title") or series_title)
+    safe_voice = json.dumps(ep.get("narration") or "")
+    prompts = ep.get("image_prompts") or []
+    media_queries = []
+    for idx in range(4):
+        p_txt = (prompts[idx].get("prompt") if idx < len(prompts) else "") or f"dark lantern mystery atmospheric oil illustration {idx + 1}"
+        # Keep concise search query tokens for AssetFetcher fallback
+        q_clean = re.sub(r"[^a-zA-Z0-9\s]", " ", p_txt)
+        q_words = " ".join(q_clean.split()[:6]) or "dark mystery lantern illustration"
+        media_queries.append({"key": f"scene_{idx + 1}", "query": q_words, "fallbackQuery": "dark moody cinema illustration"})
+
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?…])\s+", ep.get("narration") or "") if s.strip()]
+    if not sentences:
+        sentences = [ep.get("title") or series_title]
+    total_fps = 30 * 60
+    elements = []
+    for idx, sent in enumerate(sentences[:6]):
+        fs = int((idx / float(max(1, min(6, len(sentences))))) * total_fps)
+        fe = int(((idx + 1) / float(max(1, min(6, len(sentences))))) * total_fps)
+        elements.append({
+            "type": "highlight" if idx in (0, len(sentences[:6]) - 1) else "chapter",
+            "title": ep.get("title") or series_title,
+            "text": sent[:120],
+            "frameStart": fs,
+            "frameEnd": fe,
+        })
+
+    cfg_obj = {
+        "title": json.loads(safe_title),
+        "voiceText": json.loads(safe_voice),
+        "preset": preset or "storybook_noir",
+        "themeColor": "#b45309",
+        "accentColor": "#fbbf24",
+        "artBible": art_bible,
+        "mediaQueries": media_queries,
+        "elements": elements,
+    }
+    return f"export const VideoConfig = {json.dumps(cfg_obj, ensure_ascii=False, indent=2)};"
+
+
+@app.post("/api/code-to-video/story-series/render-backend")
+def render_story_series_backend(payload: dict = Body(...), background_tasks: BackgroundTasks = None):
+    """Çok bölümlü hikaye serisinin tüm bölümlerini sırayla yuklenecek/{seri}/bolum_1..N/ altına üretir."""
+    channel_id = payload.get("channel_id") or "ch_story_tr"
+    episodes = payload.get("episodes") or []
+    if not episodes:
+        raise HTTPException(status_code=400, detail="En az 1 bölüm gereklidir.")
+
+    series_folder = payload.get("series_folder") or f"hikaye_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+    series_title = payload.get("series_title") or "Hikaye Serisi"
+    art_bible = payload.get("art_bible") or ""
+    language = payload.get("language") or "tr"
+    is_vertical = bool(payload.get("is_vertical", True))
+    bgm_track = payload.get("bgm_track") or None
+    bgm_level = payload.get("bgm_level") or "balanced"
+    show_subtitles = bool(payload.get("show_subtitles", True))
+    style_preset = payload.get("style_preset") or "storybook_noir"
+    media_mode = payload.get("media_mode") or "web"
+    visual_engine = payload.get("visual_engine") or "auto"
+    presentation_mode = payload.get("presentation_mode") or None
+    narration_style = payload.get("narration_style") or None
+    interactive_choice_ending = payload.get("interactive_choice_ending")
+    execution_target = str(payload.get("execution_target") or "local").strip().lower()
+
+    if execution_target == "vps":
+        from src.remote_runner import RemoteRunner
+        job_id = f"story_vps_{channel_id}_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+        vps_payload = {
+            "channel_id": channel_id,
+            "series_folder": series_folder,
+            "series_title": series_title,
+            "art_bible": art_bible,
+            "language": language,
+            "is_vertical": is_vertical,
+            "bgm_track": bgm_track,
+            "bgm_level": bgm_level,
+            "show_subtitles": show_subtitles,
+            "style_preset": style_preset,
+            "visual_engine": visual_engine if visual_engine not in ("auto", "") else "egghead_toon_story",
+            "presentation_mode": presentation_mode,
+            "narration_style": narration_style,
+            "interactive_choice_ending": interactive_choice_ending,
+            "target_duration_sec": float(payload.get("target_duration_sec") or 60.0),
+            "episodes": episodes,
+        }
+        disp = RemoteRunner().dispatch_story_series(job_id=job_id, channel_id=channel_id, payload=vps_payload)
+        return {
+            "success": True,
+            "exec_id": job_id,
+            "job_id": job_id,
+            "execution_target": "vps",
+            "series_folder": series_folder,
+            "message": disp.get("message"),
+        }
+
+    exec_id = f"exec_story_series_{channel_id}_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+    executions[exec_id] = {
+        "channel_id": channel_id,
+        "status": "pending",
+        "message": f"'{series_title}' ({len(episodes)} bölüm) üretimi hazırlanıyor...",
+        "progress": 5,
+        "timestamp": datetime.now().isoformat(),
+    }
+
+    def _run_series():
+        from src.modules.code_to_video.engine import CodeToVideoEngine
+        eng = CodeToVideoEngine()
+        results = []
+        total_n = len(episodes)
+        try:
+            for idx, ep in enumerate(episodes):
+                ep_num = int(ep.get("episode_number") or (idx + 1))
+                ep_title = ep.get("title") or f"{series_title} — Bölüm {ep_num}/{total_n}"
+                ep_code = _build_backend_episode_tsx(ep, art_bible, series_title, style_preset)
+
+                def _ep_prog(msg: str, pct: int, _idx=idx, _ep=ep_num):
+                    overall = int(((_idx + (pct / 100.0)) / float(total_n)) * 100)
+                    executions[exec_id] = {
+                        "channel_id": channel_id,
+                        "status": "running",
+                        "message": f"[Bölüm {_ep}/{total_n}] {msg}",
+                        "progress": min(99, max(5, overall)),
+                        "timestamp": datetime.now().isoformat(),
+                    }
+
+                res = eng.render_code_video(
+                    channel_id=channel_id,
+                    prompt_topic=ep_title,
+                    plan_title=ep_title,
+                    style_preset=style_preset,
+                    code=ep_code,
+                    voice_text=ep.get("narration") or "",
+                    is_vertical=is_vertical,
+                    fps=60,
+                    duration_sec=float(ep.get("target_duration_sec") or payload.get("target_duration_sec") or 60.0),
+                    language=language,
+                    bgm_track=bgm_track,
+                    bgm_level=bgm_level,
+                    show_subtitles=show_subtitles,
+                    media_mode=media_mode,
+                    series_folder=series_folder,
+                    series_title=series_title,
+                    episode_number=ep_num,
+                    total_episodes=total_n,
+                    seo_description=ep.get("description") or "",
+                    seo_tags=ep.get("tags") or [],
+                    visual_engine=visual_engine,
+                    presentation_mode=presentation_mode,
+                    narration_style=narration_style or payload.get("narration_style"),
+                    interactive_choice_ending=ep.get("interactive_choice_ending", interactive_choice_ending),
+                    scene_beats=ep.get("scene_beats") or [],
+                    progress_cb=_ep_prog,
+                )
+                results.append(res)
+
+            executions[exec_id] = {
+                "channel_id": channel_id,
+                "status": "success",
+                "message": f"✅ '{series_title}' ({len(results)} bölüm) yuklenecek/{series_folder}/ altına üretildi!",
+                "progress": 100,
+                "timestamp": datetime.now().isoformat(),
+                "result": {"series_folder": series_folder, "episodes_count": len(results), "results": results},
+            }
+        except Exception as exc:
+            executions[exec_id] = {
+                "channel_id": channel_id,
+                "status": "failed",
+                "message": f"Seri üretim hatası: {exc}",
+                "error_detail": str(exc),
+                "progress": 0,
+                "timestamp": datetime.now().isoformat(),
+            }
+            logger.exception(f"[{exec_id}] Story series backend render failed: {exc}")
+
+    background_tasks.add_task(_run_series)
+    return {"success": True, "exec_id": exec_id, "series_folder": series_folder, "execution_target": "local"}
+
+
+@app.get("/api/code-to-video/story-series/vps-status/{job_id}")
+def get_story_series_vps_status(
+    job_id: str,
+    channel_id: str = Query(""),
+    series_folder: str = Query(""),
+):
+    from src.remote_runner import RemoteRunner
+    return RemoteRunner().get_story_series_vps_status(job_id=job_id, channel_id=channel_id, series_folder=series_folder)
+
+
+@app.post("/api/code-to-video/story-series/vps-pull")
+def pull_story_series_vps_outputs(payload: dict = Body(...)):
+    channel_id = (payload.get("channel_id") or "").strip()
+    series_folder = (payload.get("series_folder") or "").strip()
+    if not channel_id or not series_folder:
+        raise HTTPException(status_code=400, detail="channel_id ve series_folder gereklidir.")
+    from src.remote_runner import RemoteRunner
+    return RemoteRunner().pull_story_series_outputs(channel_id=channel_id, series_folder=series_folder)
+
+
+@app.post("/api/code-to-video/story-series/queue")
+def enqueue_story_series_for_gemini(payload: dict = Body(...)):
+    """Dashboard'da hazırlanan çok bölümlü hikaye taslağını Gemini Eklentisi kuyruğuna ekler."""
+    from src.modules.code_to_video.story_series import StorySeriesQueueStore
+    episodes = payload.get("episodes") or []
+    if not episodes:
+        raise HTTPException(status_code=400, detail="Kuyruğa eklenecek bölüm bulunamadı.")
+    store = StorySeriesQueueStore()
+    job = store.enqueue_job(payload)
+    return {"success": True, "job": job}
+
+
+@app.get("/api/code-to-video/story-series/pending")
+def list_pending_story_series(channel_id: Optional[str] = Query(None)):
+    """Gemini Eklentisinin bekleyen hikaye serisi görevlerini listeler."""
+    from src.modules.code_to_video.story_series import StorySeriesQueueStore
+    store = StorySeriesQueueStore()
+    return {"success": True, "pending": store.list_pending(channel_id=channel_id)}
+
+
+@app.post("/api/code-to-video/story-series/{job_id}/complete")
+def complete_story_series_job(job_id: str, payload: dict = Body({})):
+    """Gemini Eklentisi seri üretimini bitirdiğinde görevi tamamlandı işaretler."""
+    from src.modules.code_to_video.story_series import StorySeriesQueueStore
+    store = StorySeriesQueueStore()
+    updated = store.mark_completed(job_id, result=payload)
+    if not updated:
+        raise HTTPException(status_code=404, detail="Hikaye seri görevi bulunamadı.")
+    return {"success": True, "job": updated}
+
+
+# ═══════════════════════════════════════════════════════════════
+# HİKAYE & MASAL 3D ANLATICI STANDARTI + ÇOKLU YEREL SES KLONU
+# ═══════════════════════════════════════════════════════════════
+
+@app.get("/api/code-to-video/blender/status")
+def get_blender_story_engine_status():
+    """Blender 3D ve yerel ses klonu havuzu durumunu döndürür."""
+    from src.modules.code_to_video.blender_story_engine import detect_blender_binary
+    from src.channel_manager import (
+        STORY_HOST_ARCHETYPES,
+        STORY_MASCOT_SPECIES,
+        STORY_NARRATION_STYLES,
+        STORY_STUDIO_ENVIRONMENTS,
+        STORY_PRESENTATION_MODES,
+        DEFAULT_STORY_PROFILE,
+    )
+    blender_bin = detect_blender_binary()
+    return {
+        "success": True,
+        "blender_available": bool(blender_bin),
+        "blender_bin": blender_bin,
+        "archetypes": STORY_HOST_ARCHETYPES,
+        "mascot_species": STORY_MASCOT_SPECIES,
+        "narration_styles": STORY_NARRATION_STYLES,
+        "environments": STORY_STUDIO_ENVIRONMENTS,
+        "presentation_modes": STORY_PRESENTATION_MODES,
+        "default_profile": DEFAULT_STORY_PROFILE,
+    }
+
+
+@app.get("/api/code-to-video/blender-quality-guide")
+def get_blender_3d_quality_guide():
+    """Gemini eklentisinin Tam 3B Blender Çizgi Film üretiminde kullanacağı kalite rehberini (ilgili.md) döndürür."""
+    repo_root = Path(__file__).resolve().parent.parent
+    candidates = [
+        repo_root / "config" / "blender_3d_quality_guide.md",
+        repo_root / "output" / "ardy_demos" / "ilgili.md",
+    ]
+    for cand in candidates:
+        if cand.exists() and cand.is_file():
+            try:
+                text = cand.read_text(encoding="utf-8")
+                if text.strip():
+                    return {
+                        "ok": True,
+                        "guide_markdown": text,
+                        "source": cand.name,
+                    }
+            except Exception as exc:
+                logger.warning(f"Failed reading blender quality guide {cand}: {exc}")
+    return {
+        "ok": False,
+        "guide_markdown": "",
+        "source": None,
+    }
+
+
+class BlenderPreviewPayload(BaseModel):
+    bpy_code: str
+    is_vertical: bool = True
+    fps: int = 30
+    duration_sec: float = 7.5
+    preview_frames: Optional[List[int]] = None
+    samples: int = 16
+
+
+@app.post("/api/code-to-video/blender/preview")
+def render_blender_control_preview(payload: BlenderPreviewPayload):
+    """%50 çözünürlükte hızlı 2-3 kontrol karesi render eder (Gemini görsel öz-eleştiri döngüsü için)."""
+    from src.modules.code_to_video.blender_story_engine import BlenderStoryEngine
+
+    repo_root = Path(__file__).resolve().parent.parent
+    b_eng = BlenderStoryEngine(base_dir=repo_root)
+    if not b_eng.is_available():
+        return {"ok": False, "frames": [], "error": "Blender çalıştırılabilir dosyası bulunamadı."}
+
+    w = 540 if payload.is_vertical else 960
+    h = 960 if payload.is_vertical else 540
+    total_f = max(10, int(round(float(payload.duration_sec or 7.5) * int(payload.fps or 30))))
+    default_frames = (
+        max(5, int(total_f * 0.14)),
+        max(10, int(total_f * 0.50)),
+        max(15, int(total_f * 0.84)),
+    )
+    req_frames = tuple(int(f) for f in (payload.preview_frames or default_frames))[:4]
+    try:
+        res = b_eng.render_preview_frames(
+            bpy_code=payload.bpy_code,
+            frames=req_frames,
+            width=w,
+            height=h,
+            fps=int(payload.fps or 30),
+            duration_sec=float(payload.duration_sec or 7.5),
+            samples=int(payload.samples or 16),
+        )
+        return res
+    except Exception as exc:
+        logger.warning(f"Blender preview render failed: {exc}")
+        return {"ok": False, "frames": [], "error": str(exc)}
+
+
+@app.get("/api/code-to-video/blender/city-status")
+def get_blender_city_status():
+    """Kalıcı 3B Şehir (`master_city.blend`) durumunu ve kayıtlı bölgeleri/meslekleri/araçları döndürür."""
+    from src.modules.code_to_video.blender_story_engine import BlenderStoryEngine
+    from src.modules.code_to_video.blender_scripts import city_studio_lib as city
+
+    repo_root = Path(__file__).resolve().parent.parent
+    b_eng = BlenderStoryEngine(base_dir=repo_root)
+    exists = b_eng.master_city_blend.exists() and b_eng.master_city_blend.stat().st_size > 100000
+    return {
+        "ok": True,
+        "city_ready": exists,
+        "blend_path": str(b_eng.master_city_blend) if exists else None,
+        "size_bytes": b_eng.master_city_blend.stat().st_size if exists else 0,
+        "zones": list(city.CITY_ZONES.keys()),
+        "professions": list(city.PROFESSION_SPECS.keys()),
+        "vehicles": list(city.VEHICLE_KINDS),
+        "archetypes": list(city.AGE_GENDER_ARCHETYPES.keys()),
+    }
+
+
+@app.post("/api/code-to-video/blender/build-city")
+def build_blender_master_city(force_rebuild: bool = False, time_of_day: str = "day"):
+    """Kalıcı çoklu bölgeli 3B Şehir (`assets/blender_city/master_city.blend`) dosyasını oluşturur veya yeniler."""
+    from src.modules.code_to_video.blender_story_engine import BlenderStoryEngine
+
+    repo_root = Path(__file__).resolve().parent.parent
+    b_eng = BlenderStoryEngine(base_dir=repo_root)
+    if not b_eng.is_available():
+        raise HTTPException(status_code=503, detail="Blender 5.0+ bulunamadı.")
+    return b_eng.ensure_master_city_blend(force_rebuild=force_rebuild, time_of_day=time_of_day)
+
+
+@app.get("/api/code-to-video/trends/live")
+def get_code_to_video_live_trends(limit: int = 6, force_refresh: bool = False):
+    """Oyun ve popüler kültürdeki güncel trend konuları (BluhBox vb.) JSON olarak döndürür."""
+    from src.modules.code_to_video.trend_topic_engine import get_live_trends
+
+    clamped_limit = max(1, min(15, int(limit or 6)))
+    return get_live_trends(limit=clamped_limit, force_refresh=bool(force_refresh))
+
+
+@app.get("/api/channels/{channel_id}/story-profile")
+def get_channel_story_profile(channel_id: str):
+    """Kanalın 3D Anlatıcı + Çoklu Yerel Ses Klonu standardını döndürür."""
+    from src.channel_manager import (
+        STORY_HOST_ARCHETYPES,
+        STORY_MASCOT_SPECIES,
+        STORY_NARRATION_STYLES,
+        STORY_STUDIO_ENVIRONMENTS,
+        STORY_PRESENTATION_MODES,
+    )
+    mgr = ChannelManager()
+    ch = mgr.get_channel(channel_id)
+    if not ch:
+        raise HTTPException(status_code=404, detail=f"Kanal bulunamadı: {channel_id}")
+    profile = mgr.get_story_profile(channel_id)
+    safe_cid = re.sub(r"[^a-zA-Z0-9_-]", "_", channel_id)
+    host_dir = Path(__file__).resolve().parent.parent / "assets" / "story_hosts" / safe_cid
+    preview_file = host_dir / "preview.png"
+    blend_file = host_dir / "host.blend"
+    return {
+        "success": True,
+        "channel_id": channel_id,
+        "story_profile": profile,
+        "has_preview": preview_file.exists(),
+        "has_blend": blend_file.exists(),
+        "preview_url": f"/api/channels/{safe_cid}/story-host/preview" if preview_file.exists() else None,
+        "archetypes": STORY_HOST_ARCHETYPES,
+        "mascot_species": STORY_MASCOT_SPECIES,
+        "narration_styles": STORY_NARRATION_STYLES,
+        "environments": STORY_STUDIO_ENVIRONMENTS,
+        "presentation_modes": STORY_PRESENTATION_MODES,
+    }
+
+
+@app.put("/api/channels/{channel_id}/story-profile")
+def update_channel_story_profile(channel_id: str, payload: dict = Body(...)):
+    """Kanalın 3D Anlatıcı + Çoklu Yerel Ses Klonu profilini channels.json'a kaydeder."""
+    mgr = ChannelManager()
+    updated = mgr.update_story_profile(channel_id, payload)
+    if not updated:
+        raise HTTPException(status_code=404, detail=f"Kanal bulunamadı: {channel_id}")
+    return {"success": True, "channel_id": channel_id, "story_profile": updated}
+
+
+@app.post("/api/channels/{channel_id}/story-host/forge")
+def forge_channel_story_host(channel_id: str, payload: dict = Body({})):
+    """Blender 5.0.1 ile kanalın kalıcı 3D sunucu modelini (.blend + preview.png) üretir."""
+    from src.modules.code_to_video.blender_story_engine import BlenderStoryEngine
+    mgr = ChannelManager()
+    ch = mgr.get_channel(channel_id)
+    if not ch:
+        raise HTTPException(status_code=404, detail=f"Kanal bulunamadı: {channel_id}")
+
+    profile = mgr.get_story_profile(channel_id)
+    merged_host = {**(profile.get("host") or {}), **(payload.get("host") or payload or {})}
+    if merged_host:
+        profile = mgr.update_story_profile(channel_id, {"host": merged_host}) or profile
+
+    engine = BlenderStoryEngine()
+    if not engine.is_available():
+        raise HTTPException(status_code=503, detail="Blender ikili dosyası bulunamadı.")
+
+    try:
+        res = engine.forge_channel_host(channel_id=channel_id, host_cfg=profile.get("host") or merged_host)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"3D sunucu üretilemedi: {exc}")
+
+    mgr.update_story_profile(channel_id, {"host": {**merged_host, "blend_path": res.get("blend_path")}})
+    return {"success": True, **res}
+
+
+@app.post("/api/channels/{channel_id}/story-host/preview-mascot")
+def preview_channel_story_mascot(channel_id: str, payload: dict = Body({})):
+    """Egg-Head Toon motoru ile kanalın maskot sunucusu önizleme PNG görselini ~1 sn'de üretir."""
+    from src.modules.code_to_video.egghead_story_engine import EggheadStoryEngine
+    mgr = ChannelManager()
+    ch = mgr.get_channel(channel_id)
+    if not ch:
+        raise HTTPException(status_code=404, detail=f"Kanal bulunamadı: {channel_id}")
+
+    profile = mgr.get_story_profile(channel_id)
+    merged_host = {**(profile.get("host") or {}), **(payload.get("host") or payload or {})}
+    if merged_host:
+        profile = mgr.update_story_profile(channel_id, {"host": merged_host}) or profile
+
+    eng = EggheadStoryEngine()
+    if not eng.is_available():
+        raise HTTPException(status_code=503, detail="Egghead Toon motoru (Chrome/Node) kullanılamıyor.")
+
+    try:
+        res = eng.render_mascot_preview(channel_id=channel_id, host_cfg=(profile or {}).get("host") or merged_host)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Maskot önizleme üretilemedi: {exc}")
+
+    return {"success": True, **res, "story_profile": profile}
+
+
+@app.post("/api/channels/{channel_id}/story-host/upload")
+async def upload_channel_story_host(channel_id: str, file: UploadFile = File(...)):
+    """Kullanıcının kendi .png/.webp maskot görselini veya .glb/.gltf/.blend 3D modelini kanala yükler."""
+    from src.modules.code_to_video.blender_story_engine import BlenderStoryEngine
+    mgr = ChannelManager()
+    ch = mgr.get_channel(channel_id)
+    if not ch:
+        raise HTTPException(status_code=404, detail=f"Kanal bulunamadı: {channel_id}")
+
+    raw_name = file.filename or "custom_host.png"
+    ext = Path(raw_name).suffix.lower()
+    allowed_3d = (".glb", ".gltf", ".blend")
+    allowed_img = (".png", ".webp")
+    if ext not in allowed_3d and ext not in allowed_img:
+        raise HTTPException(status_code=400, detail="Yalnızca .png, .webp, .glb, .gltf veya .blend dosyaları yüklenebilir.")
+
+    safe_cid = re.sub(r"[^a-zA-Z0-9_-]", "_", channel_id)
+    host_dir = Path(__file__).resolve().parent.parent / "assets" / "story_hosts" / safe_cid
+    host_dir.mkdir(parents=True, exist_ok=True)
+    saved_asset = host_dir / f"uploaded_host{ext}"
+    content = await file.read()
+    saved_asset.write_bytes(content)
+
+    if ext in allowed_img:
+        preview_out = host_dir / "preview.png"
+        if ext == ".png":
+            preview_out.write_bytes(content)
+        else:
+            from PIL import Image
+            import io as _io
+            Image.open(_io.BytesIO(content)).convert("RGBA").save(preview_out, format="PNG")
+        profile = mgr.update_story_profile(
+            channel_id,
+            {"host": {"source_type": "upload", "species": "custom_sprite", "custom_sprite_path": str(saved_asset.resolve())}},
+        )
+        return {
+            "success": True,
+            "asset_path": str(saved_asset.resolve()),
+            "preview_url": f"/api/channels/{safe_cid}/story-host/preview",
+            "story_profile": profile,
+        }
+
+    profile = mgr.update_story_profile(
+        channel_id,
+        {"host": {"source_type": "upload", "custom_asset_path": str(saved_asset.resolve())}},
+    )
+    forge_res = {}
+    engine = BlenderStoryEngine()
+    if engine.is_available():
+        try:
+            forge_res = engine.forge_channel_host(channel_id=channel_id, host_cfg=(profile or {}).get("host") or {})
+        except Exception as err:
+            forge_res = {"warning": str(err)}
+    return {"success": True, "asset_path": str(saved_asset.resolve()), "story_profile": profile, **forge_res}
+
+
+@app.get("/api/channels/{channel_id}/story-host/preview")
+def get_channel_story_host_preview(channel_id: str):
+    """Kanalın oluşturulan 3D anlatıcı önizleme PNG dosyasını döndürür."""
+    safe_cid = re.sub(r"[^a-zA-Z0-9_-]", "_", channel_id)
+    preview_path = Path(__file__).resolve().parent.parent / "assets" / "story_hosts" / safe_cid / "preview.png"
+    if not preview_path.exists():
+        raise HTTPException(status_code=404, detail="Önizleme henüz oluşturulmadı.")
+    return FileResponse(str(preview_path), media_type="image/png")
+
+
+
+# ═══════════════════════════════════════════════════════════════
 # SİNEK BEYNİ (DROSOPHILA CONNECTOME) BİYO-AI MÜZİK VE VİDEO ÜRETİMİ
 # ═══════════════════════════════════════════════════════════════
 
@@ -4027,6 +5335,9 @@ def produce_planned_video_gemini(
     mgr = ChannelManager()
     if not mgr.get_channel(channel_id):
         raise HTTPException(status_code=404, detail="Kanal bulunamadı.")
+        
+    # Preflight safety check
+    check_channel_avatar(channel_id)
         
     exec_id = f"exec_{channel_id}_gemini_{row_id}_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
     target_env = (payload.target_env or "local").lower()
@@ -4828,6 +6139,8 @@ def produce_single_material(
     background_tasks: BackgroundTasks
 ):
     """Sistem sayfasından tek bir materyalin videosunu üretmeyi başlatır."""
+    check_channel_avatar(channel_id)
+
     mgr = MaterialsManager()
     mat = mgr.get_material(channel_id, material_id)
     if not mat:
@@ -4952,6 +6265,7 @@ class AutomationDownloadPayload(BaseModel):
     channel_id: str
     job_id: str
     delete_remote: Optional[bool] = False
+    force: Optional[bool] = True
 
 class AutomationDeleteServerPayload(BaseModel):
     channel_id: str
@@ -5109,7 +6423,8 @@ def download_automation_video(payload: AutomationDownloadPayload):
         res = runner.download_and_cleanup_job(
             channel_id=payload.channel_id,
             job_id=payload.job_id,
-            delete_remote=bool(payload.delete_remote)
+            delete_remote=bool(payload.delete_remote),
+            force=True
         )
 
         # Materyal durumunu ve plan satırını güncelle (Bulut Kuyruğundan çıkart)
@@ -5173,6 +6488,11 @@ def produce_gemini_batch(
     """Gemini eklentisinden gelen toplu video paketlerini sırayla üretmek üzere kuyruğa alır."""
     if not payload.items:
         raise HTTPException(status_code=400, detail="Üretilecek video öğesi bulunamadı.")
+
+    # Preflight safety check: Her öğe için kanal avatarını doğrula
+    for item in payload.items:
+        if getattr(item, "channel_id", None):
+            check_channel_avatar(item.channel_id)
 
     exec_id = f"exec_batch_gemini_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
     total = len(payload.items)
@@ -5983,12 +7303,15 @@ def open_gemini_endpoint(routine_id: str):
     return {"success": True, "message": "Gemini sayfası açıldı."}
 
 
+_server_shutdown_event = threading.Event()
+
 @app.on_event("startup")
 def start_routine_scheduler_background_thread():
-    """Arka planda dakikada bir rutinlerin saatini kontrol eden cron motoru."""
-    import threading
+    """Arka planda dakikada bir rutinlerin saatini kontrol eden cron motoru ve nöbetçiler."""
+    AutoGCWatchdog.start_sentinel(interval_sec=300)
+
     def _routine_scheduler_loop():
-        while True:
+        while not _server_shutdown_event.is_set():
             try:
                 from routine_manager import RoutineManager
                 rm = RoutineManager()
@@ -6007,9 +7330,10 @@ def start_routine_scheduler_background_thread():
                         threading.Thread(target=run_routine_task, args=(rid, exec_id), daemon=True).start()
             except Exception as e:
                 print(f"[SCHEDULER] Zamanlanmış görev kontrolü başarısız: {e}")
-            time.sleep(30)
+            if _server_shutdown_event.wait(timeout=30):
+                break
 
-    t = threading.Thread(target=_routine_scheduler_loop, daemon=True)
+    t = threading.Thread(target=_routine_scheduler_loop, daemon=True, name="RoutineSchedulerThread")
     t.start()
 
     try:
@@ -6017,6 +7341,20 @@ def start_routine_scheduler_background_thread():
         start_retention_daemon(interval_hours=12)
     except Exception as e:
         print(f"[RETENTION] Saklama denetçisi başlatma hatası: {e}")
+
+
+@app.on_event("shutdown")
+def server_shutdown_cleanup():
+    """Uvicorn reload veya kapatma esnasında arka plan iş parçacıklarını anında temizler."""
+    _server_shutdown_event.set()
+    AutoGCWatchdog.stop_sentinel()
+    try:
+        from retention_manager import stop_retention_daemon
+        stop_retention_daemon()
+    except Exception:
+        pass
+    print("[SERVER] 🛑 Arka plan iş parçacıkları kilitlenmeden kapatıldı.")
+
 
 
 
@@ -6118,23 +7456,33 @@ def import_group_plan(group_id: str, payload: ImportTopicsRequest):
     existing = planner.get_plan()
     existing_titles = {r.get("baslik", "").strip().lower() for r in existing if r.get("baslik")}
 
+    def _coerce_plan_str(val: Any, sep: str = ", ") -> str:
+        if isinstance(val, list):
+            return sep.join(str(x).strip() for x in val if str(x).strip())
+        return str(val or "").strip()
+
     new_items = []
     for topic_item in payload.topics:
         title = getattr(topic_item, "baslik", None) or getattr(topic_item, "title", None) or getattr(topic_item, "konu", "")
-        instructions = getattr(topic_item, "yonergeler", "") or getattr(topic_item, "instructions", "") or getattr(topic_item, "notlar", "")
-        if not title or not title.strip():
+        raw_inst = getattr(topic_item, "yonergeler", None) or getattr(topic_item, "instructions", None) or getattr(topic_item, "notlar", None) or ""
+        instructions = _coerce_plan_str(raw_inst, sep="\n")
+        if not title or not str(title).strip():
             continue
-        title_val = title.strip()
+        title_val = str(title).strip()
         if title_val.lower() not in existing_titles:
+            raw_kw = getattr(topic_item, "anahtar_kelimeler", None) or getattr(topic_item, "keywords", None) or ""
+            kw_val = _coerce_plan_str(raw_kw, sep=", ")
+            konu_val = _coerce_plan_str(getattr(topic_item, "konu", None) or getattr(topic_item, "topic", None) or title_val, sep=" ") or title_val
             new_items.append({
-                "konu": title_val,
+                "konu": konu_val,
                 "baslik": title_val,
-                "notlar": instructions.strip(),
+                "anahtar_kelimeler": kw_val,
+                "notlar": instructions,
             })
             existing_titles.add(title_val.lower())
 
     if not new_items:
-        return {"success": True, "added_count": 0, "message": "Eklenen yeni konu yok."}
+        return {"success": True, "added_count": 0, "group_id": group_id, "plan": existing, "message": "Eklenen yeni konu yok."}
 
     added = planner.add_topics(new_items)
     
@@ -6166,7 +7514,7 @@ def import_group_plan(group_id: str, payload: ImportTopicsRequest):
     except Exception as e_mat:
         print(f"[GROUP-PLAN-IMPORT] Materyal kaydetme uyarısı: {e_mat}")
 
-    return {"success": True, "added_count": len(added), "group_id": group_id}
+    return {"success": True, "added_count": len(added), "group_id": group_id, "plan": planner.get_plan()}
 
 
 @app.post("/api/groups/{group_id}/plan")
@@ -7485,6 +8833,10 @@ def produce_group_planned_video_gemini(
     if not group:
         raise HTTPException(status_code=404, detail="Grup bulunamadı.")
 
+    # Preflight safety check: Gruptaki kanalların avatar durumunu denetle
+    for cid in group.get("channel_ids", []):
+        check_channel_avatar(cid)
+
     exec_id = f"exec_grp_{group_id}_gemini_{row_id}_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
     target_env = (payload.target_env or "local").lower()
     auto_yt = bool(payload.auto_youtube_upload)
@@ -7809,27 +9161,38 @@ def import_planned_topics(channel_id: str, payload: ImportTopicsRequest):
     existing = planner.get_plan()
     existing_titles = {r.get("baslik", "").strip().lower() for r in existing if r.get("baslik")}
     
+    def _coerce_ch_str(val: Any, sep: str = ", ") -> str:
+        if isinstance(val, list):
+            return sep.join(str(x).strip() for x in val if str(x).strip())
+        return str(val or "").strip()
+
     # Eşleşmeyenleri filtrele (mükerrer olmasın)
     new_items = []
     for item in payload.topics:
         title = item.baslik or item.title or item.konu or item.topic or item.name
-        instructions = item.yonergeler or item.instructions or item.yönerge or item.instruction or item.description or ""
-        
-        if not title or not title.strip():
+        raw_inst = item.yonergeler or item.instructions or item.yönerge or item.instruction or item.description or item.notlar or ""
+        instructions = _coerce_ch_str(raw_inst, sep="\n")
+
+        if not title or not str(title).strip():
             continue
-            
-        title_val = title.strip()
+
+        title_val = str(title).strip()
         title_clean = title_val.lower()
-        
+
         if title_clean not in existing_titles:
+            raw_kw = getattr(item, "anahtar_kelimeler", None) or getattr(item, "keywords", None) or ""
+            kw_val = _coerce_ch_str(raw_kw, sep=", ")
+            konu_val = _coerce_ch_str(item.konu or item.topic or title_val, sep=" ") or title_val
             new_items.append({
-                "konu": title_val,  # Konuyu başlık ile aynı yapıyoruz
+                "konu": konu_val,
                 "baslik": title_val,
-                "notlar": instructions.strip()  # Yönergeleri notlar sütununa kaydediyoruz
+                "anahtar_kelimeler": kw_val,
+                "notlar": instructions,  # Yönergeleri notlar sütununa kaydediyoruz
             })
-            
+            existing_titles.add(title_clean)
+
     if not new_items:
-        return {"success": True, "added_count": 0, "message": "Eklenen yeni konu yok (hepsi zaten mevcut veya alanlar eşleşmedi)."}
+        return {"success": True, "added_count": 0, "plan": existing, "message": "Eklenen yeni konu yok (hepsi zaten mevcut veya alanlar eşleşmedi)."}
         
     # Planlayıcıya ekle
     added_rows = planner.add_topics(new_items)
@@ -7869,7 +9232,7 @@ def import_planned_topics(channel_id: str, payload: ImportTopicsRequest):
     except Exception as e:
         print(f"[IMPORT] Zihin haritası güncellenirken hata: {e}")
         
-    return {"success": True, "added_count": len(added_rows), "topics": added_rows}
+    return {"success": True, "added_count": len(added_rows), "topics": added_rows, "plan": planner.get_plan()}
 
 @app.post("/api/channels/{channel_id}/plan/sync")
 def sync_channel_plan(channel_id: str):
@@ -9019,8 +10382,16 @@ def api_generate_story_video(payload: StoryVideoRequest, background_tasks: Backg
     def _task():
         executions[exec_id]["status"] = "running"
         try:
-            from story_illustrated_generator import StoryIllustratedGenerator
-            gen = StoryIllustratedGenerator()
+            try:
+                from story_illustrated_generator import StoryIllustratedGenerator
+                gen = StoryIllustratedGenerator()
+            except ImportError:
+                executions[exec_id]["status"] = "failed"
+                executions[exec_id]["message"] = (
+                    "StoryIllustratedGenerator modülü kullanımdan kaldırılmıştır (deprecated). "
+                    "Lütfen Gemini Web Extension üzerinden yeni Hikaye & Masal Atölyesini kullanın."
+                )
+                return
             res = gen.create_illustrated_story_video(
                 topic=payload.topic,
                 style=payload.style,
@@ -9055,6 +10426,104 @@ try:
     print("[VOICE-ENGINE] 🎙️ OpenAI-compatible Local Audio API mounted at /v1")
 except Exception as _ve_err:
     print(f"[VOICE-ENGINE] ⚠️ Could not mount voice_engine router: {_ve_err}")
+
+
+# ═══════════════════════════════════════════════════════════════
+# STORY WORKSHOP PIPELINE BRIDGE API (GEMINI WEB EXTENSION F25)
+# ═══════════════════════════════════════════════════════════════
+
+@app.post("/api/stories/save-to-pipeline")
+def api_save_story_to_pipeline(payload: Any = Body(...)):
+    """
+    Gemini Extension Story Workshop'tan gelen çok bölümlü hikaye verilerini
+    doğrulayıp Üretim Metaryalleri klasörüne kaydeder (F25 Pipeline Bridge).
+    """
+    if isinstance(payload, str):
+        try:
+            story_dict = json.loads(payload)
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"Malformed story JSON: {e}")
+    elif isinstance(payload, dict):
+        story_dict = payload
+    else:
+        raise HTTPException(status_code=400, detail="Story payload must be a JSON string or dictionary")
+
+    channel_id = story_dict.get("channel_id")
+    if not channel_id or not isinstance(channel_id, str) or not channel_id.strip():
+        raise HTTPException(status_code=400, detail="Missing or invalid channel_id in story payload")
+    clean_channel_id = channel_id.strip()
+    if ".." in clean_channel_id or "/" in clean_channel_id or "\\" in clean_channel_id:
+        raise HTTPException(status_code=400, detail="Invalid characters in channel_id")
+
+    parts = story_dict.get("parts", [])
+    if not isinstance(parts, list) or len(parts) == 0:
+        raise HTTPException(status_code=400, detail="Story must contain at least 1 part")
+    if len(parts) > 25:
+        raise HTTPException(status_code=400, detail="Story cannot exceed 25 parts")
+
+    # Validate consecutive part numbering (1..N) with coercion
+    for idx, part in enumerate(parts):
+        try:
+            p_num = int(part.get("part_number", idx + 1))
+            part["part_number"] = p_num
+        except (ValueError, TypeError):
+            p_num = idx + 1
+            part["part_number"] = p_num
+        if p_num != idx + 1:
+            raise HTTPException(status_code=400, detail=f"Invalid part numbering: expected {idx+1}, got {p_num}")
+
+    char_bible = story_dict.get("character_bible")
+    if char_bible is None:
+        char_bible = {}
+
+    ts = int(time.time())
+    raw_title = story_dict.get("title") or story_dict.get("story_title") or "story"
+    slug = re.sub(r"[^a-zA-Z0-9_]", "_", raw_title).lower().strip("_")[:20] or "story"
+    mat_folder_name = f"material_{ts}_{slug}"
+
+    mat_mgr = MaterialsManager()
+    base_materials_dir = mat_mgr.get_channel_materials_dir(clean_channel_id)
+    mat_dir = base_materials_dir / mat_folder_name
+    mat_dir.mkdir(parents=True, exist_ok=True)
+
+    # Aggregate all scenes across all parts
+    all_scenes = []
+    for part in parts:
+        if isinstance(part, dict) and isinstance(part.get("scenes"), list):
+            p_num = part.get("part_number", 1)
+            for s in part["scenes"]:
+                if isinstance(s, dict):
+                    if "part_number" not in s:
+                        s["part_number"] = p_num
+                    all_scenes.append(s)
+
+    material_file = mat_dir / "material.json"
+    pipeline_data = {
+        "id": mat_folder_name,
+        "material_id": mat_folder_name,
+        "title": raw_title,
+        "channel_id": clean_channel_id,
+        "genre": story_dict.get("genre", "Dark Mystery"),
+        "parts_count": len(parts),
+        "parts": parts,
+        "character_bible": char_bible,
+        "scenes": all_scenes,
+        "scene_count": len(all_scenes),
+        "status": "ready",
+        "created_at": datetime.now().isoformat(),
+        "compatible_remotion": True
+    }
+    material_file.write_text(json.dumps(pipeline_data, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    return {
+        "success": True,
+        "material_path": str(material_file),
+        "material_id": mat_folder_name,
+        "channel_id": clean_channel_id,
+        "parts_count": len(parts),
+        "scene_count": len(all_scenes),
+        "status": "ready"
+    }
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -9217,7 +10686,10 @@ if _DASHBOARD_DIST.exists():
 
     @app.get("/")
     def serve_dashboard():
-        return FileResponse(str(_DASHBOARD_DIST / "index.html"))
+        return FileResponse(
+            str(_DASHBOARD_DIST / "index.html"),
+            headers={"Cache-Control": "no-cache"},
+        )
 
     # SPA catch-all: bilinmeyen yolları index.html'e yönlendir
     @app.get("/{path:path}")
@@ -9225,7 +10697,10 @@ if _DASHBOARD_DIST.exists():
         requested = _DASHBOARD_DIST / path
         if requested.is_file():
             return FileResponse(str(requested))
-        return FileResponse(str(_DASHBOARD_DIST / "index.html"))
+        return FileResponse(
+            str(_DASHBOARD_DIST / "index.html"),
+            headers={"Cache-Control": "no-cache"},
+        )
 else:
     @app.get("/")
     def home():

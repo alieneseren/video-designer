@@ -24,7 +24,7 @@ import shutil
 import logging
 import urllib.parse
 from pathlib import Path
-from typing import List, Dict, Any, Optional, Set, Union
+from typing import List, Dict, Any, Optional, Set, Union, Iterable
 from PIL import Image, ImageEnhance, ImageFilter
 
 import requests
@@ -78,25 +78,23 @@ def get_pixabay_key() -> str:
             pass
     return api_key
 
-# Spor dışı, kara liste veya alakasız etiketler (Bilet, Salon, Bar ve Yanlış Oyuncu Korumalı)
+# Spor dışı, kara liste veya alakasız etiketler (Query-aware koruma ile aktif sorguyu asla sansürlemez)
 BLACK_LISTED_TERMS = [
     "offensive lineman", "lineman", "football", "nfl", "soccer", "baseball",
     "hockey", "rugby", "helmet", "tennis", "golf", "bengals", "panthers",
     "logo", "signature", "sig.", "icon", "symbol", "diagram", "robinho",
     "brazil", "world cup", "fifa", "military", "atsugi", "signing",
-    "celtics", "boston", "mchale", "parish", "larry bird", "larry_bird",
     "rural", "backyard", "driveway", "cargo", "pink_house", "house", "playground",
     "drawing", "clipart", "illustration", "cartoon", "vector",
     "anime", "manga", "comic", "boalls", "tiktok", "emoji",
-    "trading card", "cardboard", "rookie card", "fleer", "nbahoops", "collectible",
+    "trading card", "trading_card", "cardboard", "rookie card", "fleer", "nbahoops", "collectible",
     "mockup", "frame", "framed poster", "wall art", "ncaa", "kansas", "jayhawks",
-    # Bilet, Jumbotron, Tribün ve Boş Salon / Bar Sızıntıları
+    # Bilet, Belge, Diyagram ve Boş Salon Sızıntıları
     "ticket", "stub", "ticket stub", "ticket_stub", "jumbotron", "scoreboard",
-    "concession", "bar", "arena bar", "arena seats", "empty arena", "crowd in stands",
+    "concession", "arena bar", "arena seats", "empty arena", "crowd in stands",
     "admission", "admission ticket", "receipt", "document",
-    # Yanlış Dönem Oyuncuları (2000'ler Rockets sızıntısı)
-    "scola", "luis scola", "luther head", "luther_head", "bonzi wells", "bonzi_wells",
-    "yao ming", "yao_ming"
+    "box score", "box_score", "scorer's report", "official scorer", "scoresheet",
+    "scale factor", "infographic", "earth-moon", "autograph",
 ]
 
 
@@ -143,9 +141,40 @@ class AssetFetcher:
     minimum 15-20 zengin NBA maç görseli toplayan otonom varlık motoru.
     """
 
+    _ddg_cooldown_until: float = 0.0
+
     def __init__(self, validator: Optional[AssetValidator] = None, q_builder: Optional[QueryBuilder] = None):
         self.validator = validator or asset_validator or AssetValidator()
         self.q_builder = q_builder or query_builder or QueryBuilder()
+
+    @staticmethod
+    def _active_bad_words(query: str, base_bad: Iterable[str]) -> Set[str]:
+        """Aktif sorgu kelimelerinin kara liste tarafından kendi kendini sansürlemesini önler."""
+        q_low = (query or "").lower()
+        q_tokens = set(re.findall(r"[a-z0-9]{3,}", q_low))
+        active: Set[str] = set()
+        for raw in base_bad:
+            term = str(raw or "").strip().lower()
+            if not term:
+                continue
+            norm = term.replace("_", " ").strip()
+            if norm in q_low:
+                continue
+            term_tokens = re.findall(r"[a-z0-9]{3,}", norm)
+            if term_tokens and all(tok in q_tokens for tok in term_tokens):
+                continue
+            active.add(term)
+        return active
+
+    @staticmethod
+    def _matches_bad_term(text_low: str, bad_words: Set[str]) -> bool:
+        for bad in bad_words:
+            if len(bad) <= 4 and " " not in bad and "_" not in bad:
+                if re.search(rf"\b{re.escape(bad)}\b", text_low):
+                    return True
+            elif bad in text_low:
+                return True
+        return False
 
     @staticmethod
     def clean_query_for_wikimedia(raw_query: str) -> List[str]:
@@ -204,30 +233,28 @@ class AssetFetcher:
 
     @classmethod
     def search_wikimedia_commons(cls, query: str, limit: int = 15, bad_keywords: Optional[List[str]] = None) -> List[str]:
-        """Wikimedia Commons API üzerinden gerçek NBA fotoğraflarını arar (Geniş 3-4 kelimelik sorgu; havuz kurumasını önler)."""
-        bad_words = set((bad_keywords or []) + BLACK_LISTED_TERMS)
+        """Wikimedia Commons API üzerinden gerçek fotoğrafları arar ve sorgu eşleşmesine göre sıralar."""
+        bad_words = cls._active_bad_words(query, list(bad_keywords or []) + BLACK_LISTED_TERMS)
         query_variants = cls.clean_query_for_wikimedia(query)
-        urls: List[str] = []
+        q_tokens = [t for t in re.findall(r"[a-z0-9]{3,}", (query or "").lower()) if t not in {"nba", "photo", "game", "action", "1980s", "1990s"}]
+        scored_urls: List[tuple] = []
         seen_urls: Set[str] = set()
 
         for q_try in query_variants:
-            if len(urls) >= limit:
+            if len(scored_urls) >= limit * 2:
                 break
             try:
                 api_url = "https://commons.wikimedia.org/w/api.php"
-                # Arama API'sine negatif (-) kelimeler zincirlenmez (Pool Starvation önlenir)
-                # Sadece en anlamlı 3-4 kelimelik geniş sorgu gönderilir
                 clean_terms = re.sub(r'["\'-]', ' ', q_try).strip()
-                search_query = " ".join([w for w in clean_terms.split() if w.strip()][:4])
-                if not search_query:
-                    search_query = q_try
+                words_list = [w for w in clean_terms.split() if w.strip()]
+                search_query = " ".join(words_list[:4]) if words_list else q_try
 
                 params = {
                     "action": "query",
                     "generator": "search",
                     "gsrsearch": search_query,
-                    "gsrnamespace": 6,  # 6 = File namespace
-                    "gsrlimit": limit * 2,
+                    "gsrnamespace": 6,
+                    "gsrlimit": max(limit * 2, 20),
                     "prop": "imageinfo",
                     "iiprop": "url|size|mime",
                     "format": "json"
@@ -243,40 +270,235 @@ class AssetFetcher:
                     continue
 
                 pages = data.get("query", {}).get("pages", {})
-                for pid, pdata in pages.items():
+                for _, pdata in pages.items():
                     title = str(pdata.get("title", "")).lower()
-                    # Katı negatif kelime denetimi (Bilet, salon, bar, Scola, Yao Ming, Harden vb.)
-                    if any(bad in title for bad in bad_words):
+                    if cls._matches_bad_term(title, bad_words):
                         continue
 
                     infos = pdata.get("imageinfo", [])
                     if not infos:
                         continue
-                    u = infos[0].get("url")
+                    info = infos[0]
+                    mime = str(info.get("mime", "")).lower()
+                    if "pdf" in mime or "svg" in mime or "tiff" in mime:
+                        continue
+                    w_px = int(info.get("width") or 0)
+                    h_px = int(info.get("height") or 0)
+                    if (w_px and w_px < 320) or (h_px and h_px < 240):
+                        continue
+
+                    u = info.get("url")
                     if not u or u in seen_urls:
                         continue
 
                     u_lower = u.lower()
-                    if any(bad in u_lower for bad in bad_words):
+                    if cls._matches_bad_term(u_lower, bad_words):
                         continue
 
                     clean_u = u_lower.split("?")[0]
                     if clean_u.endswith((".jpg", ".jpeg", ".png", ".webp")):
                         seen_urls.add(u)
-                        urls.append(u)
-                        if len(urls) >= limit:
-                            break
+                        token_hits = sum(1 for tok in q_tokens if tok in title or tok in clean_u)
+                        res_bonus = min(w_px, h_px) / 2000.0 if (w_px and h_px) else 0.0
+                        scored_urls.append((token_hits + res_bonus, u))
             except Exception as e:
                 logger.debug(f"Wikimedia sorgu uyarısı ('{q_try}'): {e}")
 
-        return urls
+        scored_urls.sort(key=lambda item: item[0], reverse=True)
+        return [u for _, u in scored_urls[:limit]]
 
     @classmethod
-    def search_pixabay_photos(cls, query: str, limit: int = 5) -> List[str]:
-        """Pixabay API üzerinden gerçek basketbol maç fotoğrafları arar."""
+    def search_wikipedia_entity_images(cls, query: str, limit: int = 10, bad_keywords: Optional[List[str]] = None) -> List[str]:
+        """Wikipedia madde sayfalarından doğrudan konunun yüksek çözünürlüklü ansiklopedik fotoğraflarını çeker."""
+        bad_words = cls._active_bad_words(
+            query,
+            list(bad_keywords or [])
+            + BLACK_LISTED_TERMS
+            + [
+                "commons-logo", "flag_of", "ambox", "wiki", "edit-clear", "question_book",
+                "padlock", "crystal_clear", "red_pog", "green_check", "x_mark",
+                "portal-puzzle", "nuvola", "oojs", "sound-icon", "speakerlink", "disambig",
+            ],
+        )
+        clean_raw = re.sub(r'["\'()\[\],:;]', ' ', re.sub(r'-\S+', '', query or '')).strip()
+        words = [w for w in clean_raw.split() if len(w) >= 2]
+        if not words:
+            return []
+
+        q_candidates = [" ".join(words[:6])]
+        if len(words) > 2:
+            q_candidates.append(" ".join(words[:3]))
+            q_candidates.append(" ".join(words[:2]))
+
+        search_hits: List[str] = []
+        seen_titles: Set[str] = set()
+        wp_api = "https://en.wikipedia.org/w/api.php"
+        headers = {"User-Agent": WIKIMEDIA_USER_AGENT}
+
+        for sq in q_candidates:
+            try:
+                r_s = requests.get(
+                    wp_api,
+                    params={"action": "query", "list": "search", "srsearch": sq, "srlimit": 3, "format": "json"},
+                    headers=headers,
+                    timeout=8,
+                )
+                if r_s.status_code != 200:
+                    continue
+                hits = r_s.json().get("query", {}).get("search", [])
+                for h in hits:
+                    t = str(h.get("title") or "").strip()
+                    if t and t not in seen_titles:
+                        seen_titles.add(t)
+                        search_hits.append(t)
+                if search_hits:
+                    break
+            except Exception as e:
+                logger.debug(f"Wikipedia arama uyarısı ('{sq}'): {e}")
+
+        if not search_hits:
+            return []
+
+        q_tokens = [t for t in re.findall(r"[a-z0-9]{3,}", clean_raw.lower()) if t not in {"nba", "photo", "game", "action"}]
+        scored: List[tuple] = []
+        seen_urls: Set[str] = set()
+
+        for rank_idx, art_title in enumerate(search_hits[:2]):
+            try:
+                r_img = requests.get(
+                    wp_api,
+                    params={
+                        "action": "query",
+                        "titles": art_title,
+                        "generator": "images",
+                        "gimlimit": 30,
+                        "prop": "imageinfo",
+                        "iiprop": "url|size|mime",
+                        "format": "json",
+                    },
+                    headers=headers,
+                    timeout=8,
+                )
+                if r_img.status_code != 200:
+                    continue
+                pages = r_img.json().get("query", {}).get("pages", {})
+                for _, pdata in pages.items():
+                    title_low = str(pdata.get("title", "")).lower()
+                    if cls._matches_bad_term(title_low, bad_words):
+                        continue
+                    infos = pdata.get("imageinfo", [])
+                    if not infos:
+                        continue
+                    info = infos[0]
+                    mime = str(info.get("mime", "")).lower()
+                    if any(bad_m in mime for bad_m in ("svg", "pdf", "tiff", "gif", "icon")):
+                        continue
+                    w_px = int(info.get("width") or 0)
+                    h_px = int(info.get("height") or 0)
+                    if w_px < 360 or h_px < 280:
+                        continue
+                    ratio = w_px / float(max(1, h_px))
+                    if ratio > 3.2 or ratio < (1.0 / 3.2):
+                        continue
+                    u = info.get("url")
+                    if not u or u in seen_urls:
+                        continue
+                    u_low = u.lower()
+                    if any(dom in u_low for dom in COMMERCIAL_STOCK_DOMAINS):
+                        continue
+                    if cls._matches_bad_term(u_low, bad_words):
+                        continue
+                    clean_u = u_low.split("?")[0]
+                    if not clean_u.endswith((".jpg", ".jpeg", ".png", ".webp")):
+                        continue
+                    seen_urls.add(u)
+                    tok_score = sum(1 for tok in q_tokens if tok in title_low or tok in clean_u)
+                    article_bonus = 1.5 if rank_idx == 0 else 0.5
+                    res_bonus = min(w_px, h_px) / 2000.0
+                    scored.append((tok_score + article_bonus + res_bonus, u))
+            except Exception as e:
+                logger.debug(f"Wikipedia görsel listesi uyarısı ('{art_title}'): {e}")
+
+        scored.sort(key=lambda item: item[0], reverse=True)
+        return [u for _, u in scored[:limit]]
+
+    @classmethod
+    def search_openverse_images(cls, query: str, limit: int = 8, bad_keywords: Optional[List[str]] = None) -> List[str]:
+        """API anahtarsız Openverse CC görsel arşivinden temiz editoryal fotoğraf çeker."""
+        bad_words = cls._active_bad_words(query, list(bad_keywords or []) + BLACK_LISTED_TERMS)
+        clean_terms = re.sub(r'["\'()\[\],:;]', ' ', re.sub(r'-\S+', '', query or '')).strip()
+        q_str = " ".join(clean_terms.split()[:5])
+        if not q_str:
+            return []
+
+        q_tokens = [t for t in re.findall(r"[a-z0-9]{3,}", clean_terms.lower())]
+        scored: List[tuple] = []
+        seen_urls: Set[str] = set()
+
+        try:
+            resp = requests.get(
+                "https://api.openverse.org/v1/images/",
+                params={"q": q_str, "page_size": max(limit * 2, 16), "mature": "false"},
+                headers={"User-Agent": WIKIMEDIA_USER_AGENT},
+                timeout=8,
+            )
+            if resp.status_code != 200:
+                return []
+            results = resp.json().get("results", []) or []
+            for item in results:
+                u = item.get("url")
+                if not u or u in seen_urls:
+                    continue
+                u_low = u.lower()
+                clean_u = u_low.split("?")[0]
+                if clean_u.endswith((".svg", ".gif", ".ico", ".pdf")):
+                    continue
+                if any(dom in u_low for dom in COMMERCIAL_STOCK_DOMAINS):
+                    continue
+                w_px = int(item.get("width") or 0)
+                h_px = int(item.get("height") or 0)
+                if (w_px and w_px < 360) or (h_px and h_px < 280):
+                    continue
+
+                title_txt = str(item.get("title") or "").lower()
+                tags_txt = " ".join(
+                    str(t.get("name", "") if isinstance(t, dict) else t).lower()
+                    for t in (item.get("tags") or [])
+                )
+                combined_txt = f"{title_txt} {tags_txt} {u_low}"
+                if cls._matches_bad_term(combined_txt, bad_words):
+                    continue
+
+                seen_urls.add(u)
+                tok_score = sum(1 for tok in q_tokens if tok in combined_txt)
+                res_bonus = (min(w_px, h_px) / 2000.0) if (w_px and h_px) else 0.0
+                scored.append((tok_score + res_bonus, u))
+        except Exception as e:
+            logger.debug(f"Openverse arama uyarısı ('{q_str}'): {e}")
+
+        scored.sort(key=lambda item: item[0], reverse=True)
+        return [u for _, u in scored[:limit]]
+
+    @classmethod
+    def search_pixabay_photos(
+        cls,
+        query: str,
+        limit: int = 5,
+        required_tags: Optional[List[str]] = None,
+        blocked_tags: Optional[List[str]] = None,
+    ) -> List[str]:
+        """Pixabay API üzerinden etiket kilitli stok fotoğraf arar."""
         api_key = get_pixabay_key()
         if not api_key:
             return []
+        default_blocked = [
+            "cartoon", "drawing", "illustration", "child", "yard", "kid",
+            "dog", "puppy", "terrier", "cat", "kitten", "pet", "animal",
+            "walkman", "cassette", "radio", "flower", "food", "cake", "coffee",
+            "diagram", "chart",
+        ]
+        active_blocked = cls._active_bad_words(query, list(blocked_tags or []) + default_blocked)
+        req_low = [rt.strip().lower() for rt in (required_tags or []) if rt and rt.strip()]
         try:
             clean_q = re.sub(r'["\']', '', query).strip()
             api_url = (
@@ -291,7 +513,9 @@ class AssetFetcher:
                 for h in hits:
                     u = h.get("largeImageURL") or h.get("webformatURL")
                     tags = str(h.get("tags", "")).lower()
-                    if any(b in tags for b in ["cartoon", "drawing", "illustration", "child", "yard", "kid"]):
+                    if cls._matches_bad_term(tags, active_blocked):
+                        continue
+                    if req_low and not any(rt in tags for rt in req_low):
                         continue
                     if u:
                         urls.append(u)
@@ -304,9 +528,25 @@ class AssetFetcher:
 
     def search_duckduckgo_images(self, query: str, limit: int = 20) -> List[str]:
         """
-        DuckDuckGo / DDGS API üzerinden doğrudan web editoryal maç fotoğraflarını çeker (API keysiz, 0 ms headless).
-        Getty Images, Alamy, Shutterstock gibi filigranlı ticari ajans alan adlarını doğrudan dışlar.
+        DuckDuckGo / DDGS API üzerinden doğrudan web editoryal maç fotoğraflarını çeker.
+        RatelimitException (202) durumunda 120 saniyelik devre kesici (cooldown) uygular.
         """
+        now = time.time()
+        if now < type(self)._ddg_cooldown_until:
+            return []
+
+        bad_words = self._active_bad_words(
+            query,
+            [
+                "ticket", "stub", "scoreboard", "jumbotron", "concession", "watermark",
+                "gty.im", "gty", "anime", "manga", "cartoon", "comic", "boalls",
+                "tiktok", "emoji", "trading card", "cardboard", "fleer", "nbahoops",
+                "collectible", "mockup", "frame", "poster", "wall art", "ncaa",
+                "kansas", "jayhawks", "rookie card", "rookie of the year",
+                "box score", "scorer's report", "scale factor", "diagram",
+            ],
+        )
+
         urls: List[str] = []
         try:
             try:
@@ -315,7 +555,6 @@ class AssetFetcher:
                 from duckduckgo_search import DDGS
 
             clean_q = query.strip()
-            # Negatif filtre eklerini ve ticari filigran bloklarını DuckDuckGo arama sorgusuna ekle
             search_str = f"{clean_q} -ticket -stub -scoreboard -concession -getty -alamy -shutterstock -stock -gty"
             with DDGS() as ddgs:
                 results = list(ddgs.images(search_str, max_results=max(limit * 2, 35)))
@@ -326,27 +565,21 @@ class AssetFetcher:
                     title = (r.get("title") or "").lower()
                     u_low = img_url.lower()
 
-                    # 1. Filigranlı ticari stok siteleri ve ajans CDN filtreleri (Kesin dışlama)
                     if any(sd in u_low for sd in COMMERCIAL_STOCK_DOMAINS):
                         continue
-
-                    # 2. Bilet, salon, anime, kart ve yanlış dönem oyuncusu filtreleri
-                    if any(bad in title or bad in u_low for bad in [
-                        "ticket", "stub", "scoreboard", "jumbotron", "concession",
-                        "scola", "bonzi wells", "luther head", "robert parish", "mchale", "watermark", "gty.im", "gty",
-                        "anime", "manga", "cartoon", "comic", "boalls", "tiktok", "emoji", "trading card", "cardboard",
-                        "fleer", "nbahoops", "collectible", "mockup", "frame", "poster", "wall art", "ncaa", "kansas", "jayhawks",
-                        "rookie card", "rookie of the year"
-                    ]):
+                    if self._matches_bad_term(f"{title} {u_low}", bad_words):
                         continue
-
-                    # 3. Desteklenen temiz görsel uzantıları
                     if any(ext in u_low for ext in [".jpg", ".jpeg", ".png", ".webp"]) or ("format=" in u_low and "jpg" in u_low):
                         urls.append(img_url)
                         if len(urls) >= limit:
                             break
         except Exception as e:
-            logger.debug(f"DuckDuckGo görsel arama hatası ('{query}'): {e}")
+            err_s = str(e).lower()
+            if "ratelimit" in err_s or "202" in err_s:
+                type(self)._ddg_cooldown_until = time.time() + 120.0
+                logger.info("⏸️ [AssetFetcher] DuckDuckGo rate-limit (202), 120s devre kesici aktif.")
+            else:
+                logger.debug(f"DuckDuckGo görsel arama hatası ('{query}'): {e}")
         return urls
 
     def fetch_diverse_nba_assets(

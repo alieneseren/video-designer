@@ -319,3 +319,39 @@ class CrayonMeshRenderer:
             # Combat Kevlar Helmet
             helm_r = int(head_radius * 1.15)
             draw.arc([hx - helm_r, hy - helm_r - 4, hx + helm_r, hy + 4], start=180, end=360, fill=(75, 83, 32), width=18)
+
+        elif archetype == "pilot":
+            # Flight Helmet + Green Visor + Oxygen Line
+            helm_r = int(head_radius * 1.18)
+            draw.arc([hx - helm_r, hy - helm_r - 6, hx + helm_r, hy + 2], start=180, end=360, fill=(40, 50, 60), width=16)
+            vy = hy - int(head_radius * 0.1)
+            draw.rounded_rectangle([hx - 32, vy - 14, hx + 32, vy + 14], radius=6, fill=(34, 197, 94, 210), outline=self.stroke_color, width=2)
+            draw.line([hx, hy + int(head_radius * 0.4), hx - 25, hy + int(head_radius * 0.9)], fill=(60, 60, 60), width=4)
+
+        elif archetype == "scientist":
+            # Wild Einstein Hair + Lab Glasses + Lab Coat Collar
+            for offset in [-36, -22, 0, 22, 36]:
+                draw.line([(hx + offset, hy - head_radius + 6), (hx + int(offset * 1.35), hy - head_radius - 24)], fill=(210, 210, 215), width=5)
+            gy = hy - int(head_radius * 0.1)
+            draw.ellipse([hx - 30, gy - 12, hx - 5, gy + 12], outline=self.stroke_color, width=3)
+            draw.ellipse([hx + 5, gy - 12, hx + 30, gy + 12], outline=self.stroke_color, width=3)
+            draw.line([hx - 5, gy, hx + 5, gy], fill=self.stroke_color, width=3)
+            tx, ty = neck_xy
+            draw.line([tx - 18, ty, tx, ty + 26], fill=(225, 225, 230), width=5)
+            draw.line([tx + 18, ty, tx, ty + 26], fill=(225, 225, 230), width=5)
+
+        elif archetype == "engineer":
+            # Bright Yellow Construction Hardhat + Blueprint / Ruler
+            hy_top = hy - head_radius + 4
+            draw.chord([hx - head_radius - 6, hy_top - 20, hx + head_radius + 6, hy_top + 22], start=180, end=360, fill=(245, 158, 11), outline=self.stroke_color, width=3)
+            draw.line([hx - head_radius - 12, hy_top + 10, hx + head_radius + 12, hy_top + 10], fill=(217, 119, 6), width=6)
+            rx, ry = r_wrist
+            draw.rectangle([rx - 8, ry - 24, rx + 8, ry + 24], fill=(254, 240, 138), outline=self.stroke_color, width=2)
+
+        elif archetype == "philosopher":
+            # Flowing White Beard + Laurel Wreath Crown
+            by = hy + int(head_radius * 0.3)
+            draw.polygon([(hx - 24, by), (hx + 24, by), (hx + 10, by + 48), (hx, by + 60), (hx - 10, by + 48)], fill=(235, 235, 240), outline=self.stroke_color)
+            for lx in [-24, -12, 0, 12, 24]:
+                draw.arc([hx + lx - 8, hy - head_radius - 6, hx + lx + 8, hy - head_radius + 8], start=30, end=150, fill=(34, 197, 94), width=4)
+

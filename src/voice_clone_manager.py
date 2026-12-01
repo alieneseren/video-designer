@@ -28,6 +28,26 @@ CLONES_DIR = BASE_DIR / "data" / "voice_clones"
 TEMP_DIR = CLONES_DIR / "temp"
 REGISTRY_FILE = CLONES_DIR / "registry.json"
 
+SAFE_DEFAULT_CLONE_ID = "vc_1792868444"
+BLOCKED_COPYRIGHT_CLONE_IDS = {
+    "vc_hybrid_marcus_chris_enes",
+    "vc_ttsmaker_enes_hybrid",
+    "vc_ttsmaker_female_hybrid",
+}
+
+def resolve_safe_clone_id(clone_id: Optional[str]) -> Optional[str]:
+    """Blocks third-party / triple-hybrid voice IDs and redirects safely to clean local clones."""
+    cid = (clone_id or "").strip()
+    if not cid:
+        return None
+    if cid == "vc_ttsmaker_female_hybrid":
+        logger.warning(f"[VoiceCloneManager] Telif güvenlik engeli: '{cid}' devre dışı -> 'vc_story_cast_female_young'")
+        return "vc_story_cast_female_young"
+    if cid in BLOCKED_COPYRIGHT_CLONE_IDS:
+        logger.warning(f"[VoiceCloneManager] Telif güvenlik engeli: '{cid}' devre dışı -> '{SAFE_DEFAULT_CLONE_ID}'")
+        return SAFE_DEFAULT_CLONE_ID
+    return cid
+
 # Chatterbox ve src modül yollarını garanti et
 SRC_DIR = Path(__file__).resolve().parent
 if str(SRC_DIR) not in sys.path:
@@ -67,22 +87,42 @@ class VoiceCloneManager:
         except Exception as e:
             logger.warning(f"Registry okunamadı: {e}")
 
-        # Otomatik tarama: Klasörlerde meta.json varsa ve listede yoksa ekle
+        # Otomatik tarama: Klasörlerde meta.json varsa ve listede yoksa ekle (telif engelli klonlar hariç)
+        data["clones"] = [
+            c for c in (data.get("clones") or [])
+            if isinstance(c, dict) and c.get("id") not in BLOCKED_COPYRIGHT_CLONE_IDS
+        ]
+        if data.get("active_id") in BLOCKED_COPYRIGHT_CLONE_IDS or not data.get("active_id"):
+            data["active_id"] = SAFE_DEFAULT_CLONE_ID
+
         known_ids = {c.get("id") for c in data.get("clones", []) if isinstance(c, dict)}
         found_any_new = False
         if CLONES_DIR.exists():
             for folder in CLONES_DIR.iterdir():
-                if folder.is_dir() and folder.name != "temp":
+                if folder.is_dir() and folder.name != "temp" and folder.name not in BLOCKED_COPYRIGHT_CLONE_IDS:
                     meta_p = folder / "meta.json"
                     if meta_p.exists() and folder.name not in known_ids:
                         try:
                             with open(meta_p, "r", encoding="utf-8") as mf:
                                 meta = json.load(mf)
-                                data.setdefault("clones", []).append(meta)
-                                known_ids.add(folder.name)
-                                found_any_new = True
+                                if meta.get("id") not in BLOCKED_COPYRIGHT_CLONE_IDS:
+                                    data.setdefault("clones", []).append(meta)
+                                    known_ids.add(folder.name)
+                                    found_any_new = True
                         except Exception as me:
                             logger.warning(f"Meta okunamadı: {meta_p} -> {me}")
+
+        # Relocate any stored absolute paths (e.g. synced from macOS to Linux VPS) onto local CLONES_DIR
+        for c in data.get("clones", []):
+            if not isinstance(c, dict) or not c.get("id"):
+                continue
+            cid_dir = CLONES_DIR / str(c["id"])
+            if cid_dir.exists():
+                for key, fname in (("voice_wav_path", "voice.wav"), ("voice_pt_path", "voice.pt"), ("preview_audio_path", "preview.wav")):
+                    cur_v = c.get(key)
+                    local_cand = cid_dir / fname
+                    if local_cand.exists() and (not cur_v or not os.path.exists(str(cur_v))):
+                        c[key] = str(local_cand)
 
         if found_any_new:
             self._write_registry(data)
@@ -121,9 +161,10 @@ class VoiceCloneManager:
         return None
 
     def get_clone(self, clone_id: str) -> Optional[Dict[str, Any]]:
+        safe_id = resolve_safe_clone_id(clone_id) or clone_id
         reg = self._read_registry()
         for c in reg.get("clones", []):
-            if c.get("id") == clone_id:
+            if c.get("id") == safe_id:
                 c["is_active"] = (c.get("id") == reg.get("active_id", ""))
                 return c
         return None
@@ -352,6 +393,99 @@ class VoiceCloneManager:
                 error=str(e)
             )
 
+    def import_local_audio_clone(
+        self,
+        clone_id: str,
+        name: str,
+        src_audio_path: str,
+        description: str = "",
+        gender: str = "",
+        role_hint: str = "",
+        force: bool = False,
+    ) -> Dict[str, Any]:
+        """
+        Yerel bir MP3/WAV dosyasından senkron & idempotent olarak Chatterbox ses klonu (.pt + .wav + meta.json)
+        üretip registry.json'a kaydeder. Aktif global active_id değerini değiştirmez.
+        """
+        src_path = Path(src_audio_path).expanduser().resolve()
+        if not src_path.exists():
+            raise FileNotFoundError(f"Kaynak ses dosyası bulunamadı: {src_path}")
+
+        safe_id = "".join(c if (c.isalnum() or c in ("_", "-")) else "_" for c in clone_id.strip())
+        if not safe_id:
+            raise ValueError("Geçersiz clone_id")
+
+        out_dir = CLONES_DIR / safe_id
+        out_dir.mkdir(parents=True, exist_ok=True)
+        clean_wav = out_dir / "voice.wav"
+        clone_pt_path = out_dir / "voice.pt"
+        preview_wav = out_dir / "preview.wav"
+        meta_file = out_dir / "meta.json"
+
+        existing = self.get_clone(safe_id)
+        if not force and existing and clone_pt_path.exists() and clean_wav.exists():
+            return existing
+
+        t_start = time.perf_counter()
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-i",
+            str(src_path),
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            "24000",
+            "-filter:a",
+            "loudnorm=I=-16:TP=-1.5:LRA=11,silenceremove=start_periods=1:start_threshold=-50dB:start_duration=0.15",
+            str(clean_wav),
+        ]
+        subprocess.run(cmd, capture_output=True, check=True, timeout=60)
+
+        try:
+            audio_info = sf.info(str(clean_wav))
+            sample_duration = round(audio_info.duration, 2)
+        except Exception:
+            sample_duration = 0.0
+
+        device = self.get_device()
+        from chatterbox_voice import ChatterboxVoiceEngine
+
+        engine = ChatterboxVoiceEngine()
+        model = engine.get_model()
+        model.prepare_conditionals(str(clean_wav), exaggeration=0.5)
+        model.conds.save(clone_pt_path)
+
+        shutil.copyfile(clean_wav, preview_wav)
+        total_elapsed = round(time.perf_counter() - t_start, 2)
+
+        meta = {
+            "id": safe_id,
+            "name": name.strip() or safe_id,
+            "description": description.strip(),
+            "gender": gender.strip() if gender else None,
+            "role_hint": role_hint.strip() if role_hint else None,
+            "source_file": str(src_path),
+            "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "audio_duration_sec": sample_duration,
+            "processing_time_sec": total_elapsed,
+            "voice_pt_path": str(clone_pt_path.resolve()),
+            "voice_wav_path": str(clean_wav.resolve()),
+            "preview_audio_path": str(preview_wav.resolve()),
+            "device": device,
+        }
+        meta = {k: v for k, v in meta.items() if v is not None}
+        with open(meta_file, "w", encoding="utf-8") as f:
+            json.dump(meta, f, indent=2, ensure_ascii=False)
+
+        reg = self._read_registry()
+        reg["clones"] = [c for c in reg.get("clones", []) if c.get("id") != safe_id]
+        reg["clones"].append(meta)
+        self._write_registry(reg)
+        logger.info(f"✅ Yerel ses klonu eklendi: {name} ({safe_id}, {total_elapsed} sn)")
+        return meta
+
     @staticmethod
     def run_rvc_inference(
         input_wav: str,
@@ -416,13 +550,16 @@ class VoiceCloneManager:
         lang: str = "auto",
         pitch: int = 0,
         formant: float = 1.0,
-        clone_id: Optional[str] = None
+        clone_id: Optional[str] = None,
+        style: str = "default",
+        role: Optional[str] = None,
     ) -> bool:
         """Belirtilen metni aktif veya seçili klon ses ile (Chatterbox + Applio RVC + Watermark) sentezler.
         Çıktıyı doğrudan output_path dosyasına kaydeder.
         """
         reg = self._read_registry()
-        target_id = clone_id or reg.get("active_id")
+        safe_clone = resolve_safe_clone_id(clone_id)
+        target_id = safe_clone or reg.get("active_id") or SAFE_DEFAULT_CLONE_ID
         clone = next((c for c in reg.get("clones", []) if c.get("id") == target_id), None)
         if not clone and reg.get("clones"):
             clone = reg["clones"][0]
@@ -456,7 +593,21 @@ class VoiceCloneManager:
             except Exception:
                 pass
 
-        prompt_path = clone.get("voice_pt_path") or clone.get("voice_wav_path")
+        prompt_candidates = [
+            clone.get("voice_pt_path"),
+            clone.get("voice_wav_path"),
+            str(CLONES_DIR / target_id / "voice.pt"),
+            str(CLONES_DIR / target_id / "voice.wav"),
+        ]
+        # On pure CPU (e.g. Linux ARM64 VPS), prefer portable WAV prompt if .pt was saved on MPS
+        if self.get_device() == "cpu":
+            prompt_candidates = [
+                clone.get("voice_wav_path"),
+                str(CLONES_DIR / target_id / "voice.wav"),
+                clone.get("voice_pt_path"),
+                str(CLONES_DIR / target_id / "voice.pt"),
+            ]
+        prompt_path = next((p for p in prompt_candidates if p and os.path.exists(str(p))), None)
         out_p = Path(output_path).resolve()
         out_p.parent.mkdir(parents=True, exist_ok=True)
         base_out = out_p.parent / f"base_{out_p.stem}_{int(time.time()*1000)%100000}.wav"
@@ -467,7 +618,9 @@ class VoiceCloneManager:
             text=text,
             lang=lang,
             output_path=str(base_out),
-            audio_prompt_path=str(prompt_path) if prompt_path and os.path.exists(str(prompt_path)) else None
+            audio_prompt_path=str(prompt_path) if prompt_path and os.path.exists(str(prompt_path)) else None,
+            style=style,
+            role=role,
         )
         if not ok or not base_out.exists():
             logger.error("[VoiceCloneManager] Taban Chatterbox sesi üretilemedi.")
@@ -478,12 +631,13 @@ class VoiceCloneManager:
         idx = clone.get("rvc_index_path")
         if pth and idx and os.path.exists(pth) and os.path.exists(idx):
             rvc_ok = self.run_rvc_inference(str(base_out), str(out_p), pth, idx, pitch=pitch, formant=formant)
-            try:
-                if base_out.exists():
-                    os.remove(base_out)
-            except Exception:
-                pass
-            if not rvc_ok or not out_p.exists():
+            if rvc_ok and out_p.exists():
+                try:
+                    if base_out.exists():
+                        os.remove(base_out)
+                except Exception:
+                    pass
+            else:
                 logger.warning("[VoiceCloneManager] RVC dönüşümü başarısız, taban ses taşınıyor.")
                 shutil.move(str(base_out), str(out_p))
         else:
@@ -595,7 +749,8 @@ class VoiceCloneManager:
                 logger.debug(f"[VoiceCloneManager] Kanal klon tespiti atlandı: {e_cid}")
 
         reg = self._read_registry()
-        target_id = clone_id or reg.get("active_id")
+        safe_clone = resolve_safe_clone_id(clone_id)
+        target_id = safe_clone or reg.get("active_id") or SAFE_DEFAULT_CLONE_ID
         clone = next((c for c in reg.get("clones", []) if c.get("id") == target_id), None)
         if not clone and reg.get("clones"):
             clone = reg["clones"][0]

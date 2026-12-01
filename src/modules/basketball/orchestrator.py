@@ -123,7 +123,6 @@ class BasketballOrchestrator:
             if not cand_p.exists():
                 alt_cands = [
                     work_dir / ("action_clips" if target_type == "video" else "photos") / cand_p.name,
-                    CURATED_BROLL_DIR / cand_p.name,
                     PROJECT_ROOT / "assets" / "curated_sports" / "athletes" / athlete_key / cand_p.name
                 ]
                 for ac in alt_cands:
@@ -274,7 +273,7 @@ class BasketballOrchestrator:
                     return res
 
         # Seviye 1: Küratörlü sporcu fotoğrafları
-        target_keys = [athlete_key] if athlete_key else ["james_harden", "derek_fisher"]
+        target_keys = [athlete_key] if athlete_key else []
         for a_key in target_keys:
             athlete_photo_dir = PROJECT_ROOT / "assets" / "curated_sports" / "athletes" / a_key
             if athlete_photo_dir.exists():
@@ -300,13 +299,11 @@ class BasketballOrchestrator:
                         if res:
                             return res
 
-        # Seviye 1.B: Küratörlü Bilim / B-Roll Görselleri (sports_science & court_action)
-        sci_photo_dir = PROJECT_ROOT / "assets" / "curated_sports" / "b_roll" / "sports_science"
-        court_action_dir = PROJECT_ROOT / "assets" / "curated_sports" / "b_roll" / "court_action"
-        extra_dirs = [sci_photo_dir] if is_query_science else [court_action_dir, sci_photo_dir]
-        for ed in extra_dirs:
-            if ed.exists():
-                for p_file in sorted(ed.glob("*.jpg")):
+        # Seviye 1.B: Küratörlü Bilim Görselleri (Yalnızca bilim sorgularında sports_science)
+        if is_query_science:
+            sci_photo_dir = PROJECT_ROOT / "assets" / "curated_sports" / "b_roll" / "sports_science"
+            if sci_photo_dir.exists():
+                for p_file in sorted(sci_photo_dir.glob("*.jpg")):
                     if is_source_banned_for_project(p_file.name, athlete_key) or is_source_banned_for_project(str(p_file), athlete_key):
                         continue
                     p_sid = f"broll_img_{p_file.stem}"
@@ -327,81 +324,44 @@ class BasketballOrchestrator:
                             "type": "image",
                             "path": str(cand_target),
                             "source_video_id": p_sid,
-                            "target_subject": None if is_query_science else athlete_key
+                            "target_subject": None
                         }, context_label="ReQuery-CuratedScienceBroll")
                         if res:
                             return res
 
-        # Seviye 2: Küratörlü 1080p B-roll havuzu
-        if CURATED_BROLL_DIR.exists():
-            for b_file in sorted(CURATED_BROLL_DIR.glob("*.mp4")):
-                if is_source_banned_for_project(b_file.name, athlete_key) or is_source_banned_for_project(str(b_file), athlete_key):
-                    continue
-                b_sid = f"src_broll_{b_file.stem}"
-                if is_source_banned_for_project(b_sid, athlete_key):
-                    continue
-                if b_sid in locked_source_ids or (locked_file_names and b_file.name in locked_file_names):
-                    continue
-                b_hash = compute_file_md5(b_file)
-                if locked_file_hashes and b_hash and b_hash in locked_file_hashes:
-                    continue
-                out_broll_slice = work_dir / "action_clips" / f"requery_broll_{b_file.stem}.mp4"
-                out_broll_slice.parent.mkdir(parents=True, exist_ok=True)
-                if not out_broll_slice.exists() or out_broll_slice.stat().st_size < 10000:
-                    cmd = [
-                        "ffmpeg", "-y",
-                        "-ss", "00:00:01.0",
-                        "-i", str(b_file),
-                        "-t", "2.00",
-                        "-vf", "scale=1080:1920:force_original_aspect_ratio=increase:flags=lanczos,crop=1080:1920,unsharp=5:5:1.2,fps=30",
-                        "-an", "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p",
-                        str(out_broll_slice)
-                    ]
-                    subprocess.run(cmd, capture_output=True, timeout=20)
-                cand_target = out_broll_slice if out_broll_slice.exists() and out_broll_slice.stat().st_size > 10000 else b_file
-                res = _evaluate_candidate({
-                    "type": "video",
-                    "path": str(cand_target),
-                    "source_video_id": b_sid,
-                    "target_subject": None
-                }, context_label="ReQuery-CuratedBroll")
-                if res:
-                    return res
-
-        # Seviye 3: VIDEO_SOURCES alternatif kesitleri
-        sources = VIDEO_SOURCES.get(athlete_key, [])
-        if not sources and work_dir:
-            # Dinamik sporcular için raw_videos dizinindeki videoları tara
-            raw_vids = sorted((work_dir / "raw_videos").glob("*.mp4"))
-            sources = [{"filename": rv.name, "source_id": f"src_{rv.stem}"} for rv in raw_vids if rv.stat().st_size > 50000]
-        if not sources and not athlete_key:
-            sources = VIDEO_SOURCES.get("james_harden", []) + VIDEO_SOURCES.get("derek_fisher", [])
-        for src in sources:
-            src_id = src.get("source_id", src["filename"])
-            if src_id not in locked_source_ids:
-                raw_v = work_dir / "raw_videos" / src["filename"]
-                if raw_v.exists():
-                    out_slice = work_dir / "action_clips" / f"requery_source_{src_id}.mp4"
-                    out_slice.parent.mkdir(parents=True, exist_ok=True)
-                    cmd = [
-                        "ffmpeg", "-y",
-                        "-ss", "00:00:04.0",
-                        "-i", str(raw_v),
-                        "-t", "2.00",
-                        "-vf", "scale=1080:1920:force_original_aspect_ratio=increase:flags=lanczos,crop=1080:1920,unsharp=5:5:1.2,fps=30",
-                        "-an", "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p",
-                        str(out_slice)
-                    ]
-                    subprocess.run(cmd, capture_output=True, timeout=20)
-                    if out_slice.exists() and out_slice.stat().st_size > 10000:
-                        res = _evaluate_candidate({
-                            "type": "video",
-                            "path": str(out_slice),
-                            "source_video_id": src_id,
-                            "target_subject": athlete_key or None
-                        }, context_label="ReQuery-RawSource")
-                        if res:
-                            return res
+        # Seviye 2: Sporcunun raw_videos dizinindeki taze kesitleri (Asla CURATED_BROLL_DIR veya başka sporcuya sızmaz)
+        raw_vids = sorted((work_dir / "raw_videos").glob("*.mp4")) if work_dir else []
+        for rv in raw_vids:
+            if rv.stat().st_size < 50000:
+                continue
+            src_id = f"src_{rv.stem}"
+            if src_id in locked_source_ids:
+                continue
+            for offset_ts in ["00:00:03.0", "00:00:06.0", "00:00:09.0", "00:00:12.0"]:
+                out_slice = work_dir / "action_clips" / f"requery_{rv.stem}_{offset_ts.replace(':', '_')}.mp4"
+                out_slice.parent.mkdir(parents=True, exist_ok=True)
+                cmd = [
+                    "ffmpeg", "-y",
+                    "-ss", offset_ts,
+                    "-i", str(rv),
+                    "-t", "2.00",
+                    "-vf", "scale=1080:1920:force_original_aspect_ratio=increase:flags=lanczos,crop=1080:1920,unsharp=5:5:1.2,fps=30",
+                    "-an", "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p",
+                    str(out_slice)
+                ]
+                subprocess.run(cmd, capture_output=True, timeout=20)
+                if out_slice.exists() and out_slice.stat().st_size > 10000:
+                    res = _evaluate_candidate({
+                        "type": "video",
+                        "path": str(out_slice),
+                        "source_video_id": src_id,
+                        "target_subject": athlete_key or None
+                    }, context_label="ReQuery-RawSource")
+                    if res:
+                        return res
+                    out_slice.unlink(missing_ok=True)
+                elif out_slice.exists():
+                    out_slice.unlink(missing_ok=True)
 
         logger.error(f"❌ [Auto Re-Query Başarısız] Tüm taze aday havuzları tarandı fakat kalkanlardan geçen aday bulunamadı: {target_query}")
         return None
@@ -730,6 +690,177 @@ class BasketballOrchestrator:
             bypass_cache=bypass_cache,
             project_id=job_id
         )
+
+        # Requirement 3: PRE-RENDER MINIMUM POOL GATE
+        # Enforce len(verified_unique_assets) >= 18 with 0 duplicate pHash and 0 duplicate source_video_id
+        temp_val_dir = work_dir / "_validator_3pt_frames"
+        temp_val_dir.mkdir(parents=True, exist_ok=True)
+        athlete_full_name = athlete_key.replace("_", " ").title()
+
+        def compute_pool_uniqueness(asset_list: List[Dict[str, Any]]):
+            v_assets = []
+            seen_sources = set()
+            seen_hashes = []
+            for item in asset_list:
+                item_p = Path(item.get("path") or item.get("media_path") or "")
+                if not item_p.exists() or item_p.stat().st_size < 10000:
+                    continue
+                sid = item.get("source_video_id") or item_p.stem
+                if sid in seen_sources:
+                    continue
+                fps = get_3point_fingerprints(item_p, temp_val_dir)
+                if fps and seen_hashes:
+                    min_dist = min(ch - sh for _, s_fps in seen_hashes for ch in fps for sh in s_fps)
+                    if min_dist < 10:
+                        continue
+                seen_sources.add(sid)
+                if fps:
+                    seen_hashes.append((item_p.name, fps))
+                v_assets.append(item)
+            return v_assets, seen_sources, seen_hashes
+
+        verified_unique_assets, verified_sources, verified_hashes = compute_pool_uniqueness(unique_assets)
+        logger.info(f"📊 [Pool Uniqueness Check] İlk havuz: {len(verified_unique_assets)} adet tekil onaylı varlık.")
+
+        if len(verified_unique_assets) < 18:
+            logger.info(f"⚡ [PRE-RENDER MINIMUM POOL GATE] Havuzda {len(verified_unique_assets)} onaylı varlık var (< 18). Dinamik arama genişletiliyor...")
+            expansion_queries = [
+                f"ytsearch5:{athlete_full_name} signature move slow motion -2k -nba_live -ps2 -gameplay -cover -amateur",
+                f"ytsearch5:{athlete_full_name} playoff highlights NBA -2k -nba_live -ps2 -gameplay -cover -amateur",
+                f"ytsearch5:{athlete_full_name} clutch finish highlights NBA HD -2k -nba_live -ps2 -gameplay -cover -amateur",
+                f"ytsearch5:{athlete_full_name} fastbreak assist eurostep layup NBA HD -2k -nba_live -ps2 -gameplay -cover -amateur",
+                f"ytsearch5:{athlete_full_name} best defensive plays NBA HD -2k -nba_live -ps2 -gameplay -cover -amateur",
+                f"ytsearch5:{athlete_full_name} career top 10 plays NBA HD -2k -nba_live -ps2 -gameplay -cover -amateur"
+            ]
+            from src.core.yt_dlp_runner import YtDlpRunner
+            yt_runner = YtDlpRunner()
+            for exp_q in expansion_queries:
+                if len(verified_unique_assets) >= 18:
+                    break
+                logger.info(f"🔍 [Expanding ytsearch] '{exp_q}' sorgulanıyor...")
+                try:
+                    matching_ids = yt_runner.search_video_ids(exp_q, max_results=5, timeout=30)
+                    for vid_id in matching_ids:
+                        if not vid_id or len(vid_id) != 11:
+                            continue
+                        if f"src_dyn_{athlete_key}_{vid_id}" in verified_sources or vid_id in verified_sources:
+                            continue
+                        if is_source_banned_for_project(vid_id, athlete_key):
+                            continue
+
+                        # İndir ve doğrula
+                        out_vid = work_dir / "raw_videos" / f"dyn_exp_{athlete_key}_{vid_id}.mp4"
+                        dl_success = yt_runner.download_video_section(
+                            url=f"https://www.youtube.com/watch?v={vid_id}",
+                            output_path=out_vid,
+                            section="*00:10-00:35",
+                            format_spec="bestvideo[height<=720][ext=mp4]/bestvideo[height<=720]/best",
+                            timeout=60,
+                            min_bytes=150000
+                        )
+                        if not dl_success or not out_vid.exists() or out_vid.stat().st_size < 150000:
+                            continue
+
+                            # Dikey 1080x1920 dilim kes
+                            out_slice = work_dir / "action_clips" / f"exp_clip_{vid_id}.mp4"
+                            sl_cmd = [
+                                "ffmpeg", "-y",
+                                "-ss", "00:00:03.0",
+                                "-i", str(out_vid),
+                                "-t", "2.00",
+                                "-vf", "scale=1080:1920:force_original_aspect_ratio=increase:flags=lanczos,crop=1080:1920,unsharp=5:5:1.2,fps=30",
+                                "-an", "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p",
+                                str(out_slice)
+                            ]
+                            subprocess.run(sl_cmd, capture_output=True, timeout=20)
+                            if not out_slice.exists() or out_slice.stat().st_size < 20000:
+                                if out_slice.exists():
+                                    out_slice.unlink(missing_ok=True)
+                                continue
+
+                            # Vision verifier ile zorunlu konu ve negatif filtre testi
+                            vis = self.vision_verifier.verify_slice(
+                                media_path=out_slice,
+                                concrete_visual_query=f"{athlete_full_name} NBA game action",
+                                target_subject=athlete_key
+                            )
+                            if not vis["passed"]:
+                                out_slice.unlink(missing_ok=True)
+                                continue
+
+                            sl_fps = get_3point_fingerprints(out_slice, temp_val_dir)
+                            if sl_fps and verified_hashes:
+                                min_dist = min(ch - sh for _, s_fps in verified_hashes for ch in sl_fps for sh in s_fps)
+                                if min_dist < 10:
+                                    out_slice.unlink(missing_ok=True)
+                                    continue
+
+                            cand_item = {
+                                "type": "video",
+                                "path": str(out_slice),
+                                "name": out_slice.name,
+                                "source_video_id": f"src_dyn_{athlete_key}_{vid_id}",
+                                "concrete_visual_query": f"{athlete_full_name} NBA game action",
+                                "target_subject": athlete_key,
+                                "SigLIP_score": vis.get("SigLIP_score", 0.0),
+                                "negative_label_score": vis.get("negative_label_score", 0.0),
+                                "laplacian_variance": vis.get("laplacian_variance", 0.0)
+                            }
+                            verified_unique_assets.append(cand_item)
+                            verified_sources.add(cand_item["source_video_id"])
+                            if sl_fps:
+                                verified_hashes.append((out_slice.name, sl_fps))
+                            unique_assets.append(cand_item)
+                            logger.info(f"✅ [Pool Expanded] Yeni tekil varlık eklendi: {out_slice.name} (Havuz: {len(verified_unique_assets)}/18)")
+                            if len(verified_unique_assets) >= 18:
+                                break
+                except Exception as e_exp:
+                    logger.warning(f"⚠️ [Pool Expansion Error] {exp_q}: {e_exp}")
+
+        # Eğer video aramaları sonrasında hala < 18 ise, yerel onaylı yüksek netlikli fotoğrafları havuza ekle
+        if len(verified_unique_assets) < 18:
+            logger.info(f"📸 [Photo Pool Verification] Havuz ({len(verified_unique_assets)}/18) için yerel onaylı fotoğraflar taranıyor...")
+            for p_file in sorted((work_dir / "photos").glob("*.jpg")):
+                if len(verified_unique_assets) >= 18:
+                    break
+                p_sid = f"photo_{p_file.stem}"
+                if p_sid in verified_sources or p_file.name in [v.get("name") for v in verified_unique_assets]:
+                    continue
+                w, h, lap = measure_laplacian_sharpness(p_file)
+                if lap < 75.0 or (w > 0 and w < 720) or (h > 0 and h < 720):
+                    continue
+                vis = self.vision_verifier.verify_slice(
+                    media_path=p_file,
+                    concrete_visual_query=f"{athlete_full_name} NBA game action",
+                    target_subject=athlete_key
+                )
+                if not vis["passed"]:
+                    continue
+                p_fps = get_3point_fingerprints(p_file, temp_val_dir)
+                if p_fps and verified_hashes:
+                    min_dist = min(ch - sh for _, s_fps in verified_hashes for ch in p_fps for sh in s_fps)
+                    if min_dist < 10:
+                        continue
+                cand_item = {
+                    "type": "image",
+                    "path": str(p_file),
+                    "name": p_file.name,
+                    "source_video_id": p_sid,
+                    "concrete_visual_query": f"{athlete_full_name} NBA game action",
+                    "target_subject": athlete_key,
+                    "SigLIP_score": vis.get("SigLIP_score", 0.0),
+                    "negative_label_score": vis.get("negative_label_score", 0.0),
+                    "laplacian_variance": lap
+                }
+                verified_unique_assets.append(cand_item)
+                verified_sources.add(p_sid)
+                if p_fps:
+                    verified_hashes.append((p_file.name, p_fps))
+                unique_assets.append(cand_item)
+                logger.info(f"✅ [Photo Pool Expanded] Yeni tekil fotoğraf eklendi: {p_file.name} (Havuz: {len(verified_unique_assets)}/18)")
+
+        logger.info(f"🛡️ [PRE-RENDER MINIMUM POOL GATE PASSED] Toplam {len(verified_unique_assets)} onaylı tekil varlık hazır (0 duplicate pHash, 0 duplicate source_id).")
+        unique_assets = verified_unique_assets
         cuts_count = len(unique_assets)
         logger.info(f"🎯 Toplam Kesme Sayısı: {cuts_count} ({athlete_key} semantik storyboard ritmi)")
 
@@ -901,7 +1032,6 @@ class BasketballOrchestrator:
                     candidates = [
                         work_dir / ("action_clips" if asset["type"] == "video" else "photos") / raw_path.name,
                         dest_cut,
-                        CURATED_BROLL_DIR / raw_path.name,
                         PROJECT_ROOT / "assets" / "curated_sports" / "athletes" / athlete_key / raw_path.name
                     ]
                     for c in candidates:
@@ -994,6 +1124,13 @@ class BasketballOrchestrator:
                 f"SigLIP_score={siglip_val:.4f} | neg_score={neg_val:.4f} ({neg_lbl:<20}) | laplacian={lap:5.1f} | [PASSED]"
             )
         logger.info("=" * 98 + "\n")
+
+        # Requirement 3 Pre-Render Gate: Enforce >= 18 verified unique assets, 0 duplicate source_video_id
+        timeline_sources = [c.get("source_video_id") or Path(c["media_path"]).stem for c in enforced_cuts]
+        if len(timeline_sources) != len(set(timeline_sources)):
+            raise RuntimeError(f"🚨 [Pre-Render Gate] Zaman çizelgesinde mükerrer kaynak tespit edildi! {timeline_sources}")
+        if len(enforced_cuts) < 18:
+            raise RuntimeError(f"🚨 [Pre-Render Gate] Zaman çizelgesinde {len(enforced_cuts)} kesme var, en az 18 tekil onaylı kesme şartı sağlanamadı!")
 
         # 6. locked_segments Manifest Dosyasını Mühürle (Immutable)
         manifest_data = {

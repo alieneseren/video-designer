@@ -197,6 +197,24 @@
             <option value="true">Evet (Çocuklar İçin)</option>
           </select>
         </div>
+
+        <div style="display: flex; align-items: center; justify-content: space-between;">
+          <span style="font-size: 12px; color: #94a3b8;">Yayın Modu</span>
+          <select id="visibilityModeSelect" class="input" style="flex: 0 0 140px; padding: 3px 6px; font-size: 11.5px; height: 26px;">
+            <option value="schedule">📅 Akıllı Planla</option>
+            <option value="unlisted">🔗 Liste Dışı</option>
+            <option value="private">🔒 Özel (Taslak)</option>
+            <option value="public">🌍 Hemen Yayınla</option>
+          </select>
+        </div>
+
+        <div style="display: flex; align-items: center; justify-content: space-between;">
+          <span style="font-size: 12px; color: #94a3b8;">Seri Bölüm Aralığı</span>
+          <select id="seriesSpacingSelect" class="input" style="flex: 0 0 140px; padding: 3px 6px; font-size: 11.5px; height: 26px;">
+            <option value="slots">⚡ Kanal Slotları</option>
+            <option value="daily">📆 Günde 1 Bölüm</option>
+          </select>
+        </div>
         
         <div style="display: flex; align-items: center; justify-content: space-between;">
           <span style="font-size: 12px; color: #94a3b8;">Otomatik Tarih (1 Gün Sonra)</span>
@@ -253,6 +271,10 @@
     <!-- Actions -->
     <button id="fillBtn" class="btn btn-primary" disabled>
       ▶ Studio'ya Gönder
+    </button>
+
+    <button id="seriesFillBtn" class="btn btn-primary" style="display:none; background:#b45309; border-color:rgba(245,158,11,0.5);">
+      📚 Tüm Seriyi Planla &amp; Yükle
     </button>
 
     <button id="archiveBtn" class="btn btn-ghost" style="display:none">

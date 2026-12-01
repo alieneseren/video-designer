@@ -69,7 +69,7 @@ def get_pixabay_key() -> str:
                 return val.strip()
         except Exception as e:
             print(f"[REAL-FETCHER] SettingsManager anahtar okuma hatası: {e}")
-    return os.environ.get("PIXABAY_API_KEY", "57648418-49ecb0060f2db281a386d04cf")
+    return os.environ.get("PIXABAY_API_KEY", "")
 
 
 # ─────────────────────────────────────────────────────────────

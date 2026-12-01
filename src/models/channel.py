@@ -20,6 +20,8 @@ class ChannelSchema(BaseModel):
     instagram: Optional[bool] = None
     instagram_username: Optional[str] = None
     instagram_user_id: Optional[str] = None
+    youtube_handle: Optional[str] = None
+    youtube_url: Optional[str] = None
 
 
 class ToggleSchema(BaseModel):

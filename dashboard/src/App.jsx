@@ -57,8 +57,9 @@ import VoiceCloneStudio from "./components/VoiceCloneStudio";
 import VideoVoiceClonePage from "./components/VideoVoiceClonePage";
 import VideoScenePatcherModal from "./components/VideoScenePatcherModal";
 import KontrolVideosPage from "./components/KontrolVideosPage";
-import StoryStudio from "./components/StoryStudio";
-import StoryStudioPage from "./components/StoryStudioPage";
+import StreamPulseClipperStudio from "./components/StreamPulseClipperStudio";
+import StorySeriesStudioPage from "./components/StorySeriesStudioPage";
+import StickmanFolderStudio from "./components/StickmanFolderStudio";
 // import VideoEditorPage from "./components/VideoEditorPage"; // Shelved
 
 /* ══════════════════════════════════════════════════════════════════
@@ -95,9 +96,10 @@ const LANGUAGES = [
   { code: "vi", name: "Tiếng Việt", flag: "🇻🇳" },
 ];
 
-const TOPICS = ["basketball_analysis", "aviation", "crayon_combat", "tech_finance_essay", "reddit_stories", "whatsapp_stories", "music", "space", "story", "travel", "planets", "astronomy", "cosmos", "science"];
+const TOPICS = ["gaming", "basketball_analysis", "aviation", "crayon_combat", "tech_finance_essay", "reddit_stories", "whatsapp_stories", "music", "space", "story", "travel", "planets", "astronomy", "cosmos", "science"];
 
 const CATEGORY_LABELS = {
+  gaming: "🎮 Oyun & Canlı Yayın (6GTAmes)",
   basketball_analysis: "🏀 Basketbol Analizi (The Basketball Show & NBA)",
   aviation: "✈️ Havacılık (Black Box & ATC)",
   crayon_combat: "🖍️ Askeri Araçlar & Çöp Adam Hicvi (Crayon Combat)",
@@ -119,6 +121,7 @@ const NAV = [
   { id: "automation", icon: Zap,             label: "Otomasyon" },
   { id: "materials", icon: Layers,           label: "Üretim Materyalleri" },
   { id: "story_studio", icon: BookOpen,      label: "Hikaye & Masal Atölyesi" },
+  { id: "stickman_folder", icon: Film,       label: "Klasörden Stickman Video" },
   { id: "kontrol_videos", icon: CheckSquare, label: "Kontroldeki Videolar" },
   { id: "routines",  icon: Clock,            label: "Rutinler" },
   { id: "server_render", icon: Server,       label: "Sunucu Render" },
@@ -2772,15 +2775,6 @@ function ChannelDetail({ channel, onEdit, onDelete, onRun, onReproduce, onStartS
           <code style={{ fontSize: 12, color: "var(--text-muted)", fontFamily: "'JetBrains Mono', monospace" }}>{channel.channel_id}</code>
         </div>
         <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
-          {isStoryChannel && (
-            <a
-              href="#story-studio-anchor"
-              className="btn btn-primary btn-sm"
-              style={{ display: "inline-flex", alignItems: "center", gap: 5, textDecoration: "none" }}
-            >
-              <BookOpen size={14} /> Hikaye Atölyesine Git
-            </a>
-          )}
           <button className="btn btn-ghost btn-sm" onClick={onEdit}>Düzenle</button>
           <button className="btn btn-danger btn-sm" onClick={onDelete}>Sil</button>
         </div>
@@ -2833,10 +2827,11 @@ function ChannelDetail({ channel, onEdit, onDelete, onRun, onReproduce, onStartS
         />
       ) : (
         <>
-          {isStoryChannel && (
-            <div id="story-studio-anchor">
-              <StoryStudio channel={channel} />
-            </div>
+          {(channel.channel_id === "6gtames" || channel.topic_category === "gaming") && (
+            <StreamPulseClipperStudio
+              channel={channel}
+              onNavigateMaterials={onNavigateMaterials}
+            />
           )}
 
           {/* Intro / Outro & Video Süresi Bilgisi */}
@@ -8623,6 +8618,7 @@ function DashboardPage({
   onProduceConnectome,
   runningTask,
   onNavigateMaterials,
+  onRefreshChannels,
 }) {
   const selectedChannel = channels.find(c => c.channel_id === selectedChannelId);
   const selectedGroup = (groups || []).find(g => g.id === selectedGroupId);
@@ -8850,9 +8846,21 @@ function DashboardPage({
               </div>
               <div className="card-subtitle">{channels.length} kayıtlı</div>
             </div>
-            <button className="btn btn-primary btn-sm" onClick={onAddChannel} style={{ fontSize: 11.5, display: "inline-flex", alignItems: "center", gap: 4 }}>
-              <Plus size={12} /> Ekle
-            </button>
+            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+              {onRefreshChannels && (
+                <button
+                  className="btn btn-ghost btn-sm"
+                  onClick={onRefreshChannels}
+                  style={{ fontSize: 11.5, display: "inline-flex", alignItems: "center", gap: 4, padding: "5px 8px" }}
+                  title="Kanal Listesini Yenile"
+                >
+                  <RefreshCw size={12} /> Yenile
+                </button>
+              )}
+              <button className="btn btn-primary btn-sm" onClick={onAddChannel} style={{ fontSize: 11.5, display: "inline-flex", alignItems: "center", gap: 4 }}>
+                <Plus size={12} /> Ekle
+              </button>
+            </div>
           </div>
           {channels.length === 0 ? (
             <div className="empty-state">
@@ -8971,7 +8979,14 @@ export default function App() {
   const fetchGroups = async () => { try { const r = await fetch("/api/groups"); if (r.ok) setGroups(await r.json()); } catch {} };
   const fetchLogs = async () => { try { const r = await fetch("/api/logs"); if (r.ok) setLogs(await r.json()); } catch {} };
   
-  useEffect(() => { fetchChannels(); fetchGroups(); fetchLogs(); }, []);
+  useEffect(() => {
+    fetchChannels();
+    fetchGroups();
+    fetchLogs();
+    const handleFocus = () => { fetchChannels(); fetchGroups(); };
+    window.addEventListener("focus", handleFocus);
+    return () => window.removeEventListener("focus", handleFocus);
+  }, []);
 
   // ── Routine pending approvals polling ──────────────────────────
   const [pendingRoutines, setPendingRoutines] = useState([]);
@@ -9344,6 +9359,7 @@ export default function App() {
                  activePage === "automation" ? "Otomasyon & Bulut Kuyruk Merkezi" :
                  activePage === "materials" ? "Üretim Materyalleri Merkezi" :
                  activePage === "story_studio" ? "Hikaye & Masal Atölyesi" :
+                 activePage === "stickman_folder" ? "Klasörden Stickman Video" :
                  activePage === "kontrol_videos" ? "Kontroldeki Videolar" :
                  activePage === "server_render" ? "Bulut Sunucu Video Üretim Merkezi" :
                  activePage === "youtube_upload" ? "YouTube Yükleme Merkezi" :
@@ -9363,6 +9379,8 @@ export default function App() {
                   ? "Gemini tarafından oluşturulan video senaryoları, görsel istemleri ve tekli/kuyruk üretim yönetimi"
                   : activePage === "story_studio"
                   ? "Kullanıcı hikaye taslakları, Gemini ile senaryolaştırma ve partlara bölünmüş sinematik kod animasyonları"
+                  : activePage === "stickman_folder"
+                  ? "Remotion stickman klasörünü klon seslerle videoya dönüştürün"
                   : activePage === "kontrol_videos"
                   ? "Kanalların kontrol klasöründeki videoları inceleyin, önizleyin ve onaylayarak yüklenecek klasörüne aktarın."
                   : activePage === "server_render"
@@ -9445,11 +9463,14 @@ export default function App() {
                  />
                ) :
                activePage === "story_studio" ? (
-                 <StoryStudioPage
+                 <StorySeriesStudioPage
                    channels={channels}
                    selectedChannelId={selectedChannelId}
                    onSelectChannel={setSelectedChannelId}
                  />
+               ) :
+               activePage === "stickman_folder" ? (
+                <StickmanFolderStudio />
                ) :
                activePage === "kontrol_videos" ? (
                  <KontrolVideosPage
@@ -9506,6 +9527,7 @@ export default function App() {
                   onDeleteGroup={deleteGroup}
                   onProduceConnectome={handleProduceConnectome}
                   runningTask={runningTask}
+                  onRefreshChannels={fetchChannels}
                   onNavigateMaterials={id => {
                     setSelectedChannelId(id);
                     setActivePage("materials");

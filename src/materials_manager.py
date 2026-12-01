@@ -183,6 +183,52 @@ class MaterialsManager:
 
         return material_payload
 
+    @staticmethod
+    def _normalize_material_data(data: dict) -> dict:
+        """
+        Materyal verisinin scenes, scene_count, parts_count ve status alanlarını
+        garantiye alır (özellikle çok bölümlü hikaye paketleri için).
+        """
+        if not isinstance(data, dict):
+            return data
+
+        # scenes ve scene_count garantisi
+        if not data.get("scenes"):
+            if isinstance(data.get("parts"), list):
+                collected_scenes = []
+                for part in data["parts"]:
+                    if isinstance(part, dict) and isinstance(part.get("scenes"), list):
+                        p_num = part.get("part_number", 1)
+                        for s in part["scenes"]:
+                            if isinstance(s, dict):
+                                s_copy = dict(s)
+                                if "part_number" not in s_copy:
+                                    s_copy["part_number"] = p_num
+                                collected_scenes.append(s_copy)
+                            else:
+                                collected_scenes.append(s)
+                if collected_scenes:
+                    data["scenes"] = collected_scenes
+            else:
+                script_obj = data.get("script") or {}
+                if isinstance(script_obj, dict):
+                    if "scenes" in script_obj and isinstance(script_obj["scenes"], list):
+                        data["scenes"] = script_obj["scenes"]
+                    else:
+                        for lk in ("tr", "en", "es", "de"):
+                            if lk in script_obj and isinstance(script_obj[lk], dict) and "scenes" in script_obj[lk]:
+                                data["scenes"] = script_obj[lk]["scenes"]
+                                break
+
+        if not data.get("scene_count") and data.get("scenes"):
+            data["scene_count"] = len(data["scenes"])
+        if "parts" in data and isinstance(data["parts"], list) and not data.get("parts_count"):
+            data["parts_count"] = len(data["parts"])
+        if not data.get("status"):
+            data["status"] = "ready"
+
+        return data
+
     def list_materials(self, channel_id: Optional[str] = None) -> list[dict]:
         """Kanalın, grubun veya tüm sistemin Üretim Metaryalleri klasöründeki paketleri listeler."""
         mgr = ChannelManager()
@@ -293,19 +339,7 @@ class MaterialsManager:
                             data["folder_name"] = sub.name
                             data["folder_path"] = str(sub)
 
-                            # scenes ve scene_count garantisi
-                            if not data.get("scenes"):
-                                script_obj = data.get("script") or {}
-                                if isinstance(script_obj, dict):
-                                    if "scenes" in script_obj and isinstance(script_obj["scenes"], list):
-                                        data["scenes"] = script_obj["scenes"]
-                                    else:
-                                        for lk in ("tr", "en", "es", "de"):
-                                            if lk in script_obj and isinstance(script_obj[lk], dict) and "scenes" in script_obj[lk]:
-                                                data["scenes"] = script_obj[lk]["scenes"]
-                                                break
-                            if not data.get("scene_count") and data.get("scenes"):
-                                data["scene_count"] = len(data["scenes"])
+                            data = self._normalize_material_data(data)
 
                             if is_grp:
                                 grp_meta = groups.get(tid, {})
@@ -327,8 +361,17 @@ class MaterialsManager:
                         except Exception as e:
                             print(f"[MATERIALS] Okuma hatası {meta_file}: {e}")
 
-        # En yeni oluşturulana göre sırala
-        all_materials.sort(key=lambda x: x.get("created_at", ""), reverse=True)
+        # En yeni oluşturulana göre sırala (int ve str karışıklığını güvenle önle)
+        def _get_sort_key(x):
+            val = x.get("created_at")
+            if isinstance(val, (int, float)):
+                try:
+                    return datetime.fromtimestamp(val).isoformat()
+                except Exception:
+                    return str(val)
+            return str(val or "")
+
+        all_materials.sort(key=_get_sort_key, reverse=True)
         return all_materials
 
     def get_material(self, channel_id: str, material_id: str) -> Optional[dict]:
@@ -373,6 +416,7 @@ class MaterialsManager:
                 res["is_group"] = True
                 res["group_id"] = clean_id
                 res["channel_id"] = f"group:{clean_id}"
+            res = self._normalize_material_data(res)
             return res
         except Exception:
             return None

@@ -159,6 +159,42 @@ SATIRE_MOTIONS: Dict[str, SatireMotionDef] = {
         default_duration=3.2,
         props=["necktie", "cigar"],
         tags=["strut", "walk", "arrogant", "success", "monopoly", "overcharge"]
+    ),
+    "pilot_turbulence": SatireMotionDef(
+        motion_id="pilot_turbulence",
+        prompt="A fighter pilot gripping flight stick tightly with both hands, shaking violently under extreme G-force turbulence, helmet rattling",
+        archetype="pilot",
+        emotion="panic",
+        default_duration=3.0,
+        props=["flight_helmet", "flight_stick", "oxygen_mask"],
+        tags=["pilot", "cockpit", "mach", "flight", "thermal", "g-force", "canopy", "test", "melt"]
+    ),
+    "scientist_eureka": SatireMotionDef(
+        motion_id="scientist_eureka",
+        prompt="An eccentric scientist gesturing wildly with both hands at a chalkboard, jumping slightly, pointing at equations with manic excitement",
+        archetype="scientist",
+        emotion="excited",
+        default_duration=3.0,
+        props=["lab_coat", "glasses", "chalk"],
+        tags=["scientist", "simulation", "physics", "quantum", "universe", "formula", "theory", "eureka", "atom"]
+    ),
+    "engineer_computing": SatireMotionDef(
+        motion_id="engineer_computing",
+        prompt="A frantic engineer holding a blueprint, rapidly typing on a holographic calculator, shaking head in disbelief at massive numbers",
+        archetype="engineer",
+        emotion="calculating",
+        default_duration=3.0,
+        props=["hardhat", "blueprint", "calculator"],
+        tags=["engineer", "hardware", "gpu", "flop", "computer", "watt", "spec", "math", "dyson", "server"]
+    ),
+    "philosopher_thinker": SatireMotionDef(
+        motion_id="philosopher_thinker",
+        prompt="A thoughtful philosopher stroking long beard with one hand, leaning chin on palm, looking upward into the cosmos in existential contemplation",
+        archetype="philosopher",
+        emotion="existential_dread",
+        default_duration=3.2,
+        props=["beard", "laurel_wreath", "book"],
+        tags=["philosopher", "what_if", "philosophy", "matrix", "life", "meaning", "existential", "reality", "mind"]
     )
 }
 
@@ -190,6 +226,14 @@ def resolve_satire_motion(
         return SATIRE_MOTIONS[best_match]
 
     # Archetype fallbacks
+    if any(k in text_lower for k in ("scientist", "lab", "physics", "simulation", "atom", "quantum")):
+        return SATIRE_MOTIONS["scientist_eureka"]
+    if any(k in text_lower for k in ("engineer", "gpu", "hardware", "flop", "computer", "spec")):
+        return SATIRE_MOTIONS["engineer_computing"]
+    if any(k in text_lower for k in ("philosopher", "matrix", "existential", "life", "what if")):
+        return SATIRE_MOTIONS["philosopher_thinker"]
+    if any(k in text_lower for k in ("pilot", "cockpit", "mach", "flight")):
+        return SATIRE_MOTIONS["pilot_turbulence"]
     if "general" in text_lower or "military" in text_lower:
         return SATIRE_MOTIONS["war_room_slam"]
     if "ceo" in text_lower or "contractor" in text_lower or "money" in text_lower:

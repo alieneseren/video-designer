@@ -28,7 +28,8 @@ logging.basicConfig(level=logging.INFO, format="[%(asctime)s] [%(levelname)s] %(
 logger = logging.getLogger("BasketballHarvester")
 
 PROJECT_ROOT = Path("/Users/alienes/yt-oto-video/files")
-YT_DLP_BIN = "/opt/homebrew/bin/yt-dlp"
+from src.core.yt_dlp_runner import YtDlpRunner, resolve_yt_dlp_command
+YT_DLP_BIN = resolve_yt_dlp_command()[0]
 FFMPEG_BIN = "ffmpeg"
 CURATED_BROLL_DIR = PROJECT_ROOT / "assets" / "curated_sports" / "b_roll" / "videos"
 
@@ -130,17 +131,21 @@ BANNED_CONTENT_HASHES = {
 
 
 def is_source_banned_for_project(source_id_or_path: str, athlete_key: str) -> bool:
-    """Enforces strict cross-project asset isolation."""
+    """Enforces strict cross-project asset isolation and prevents cross-athlete contamination."""
     if not athlete_key or not source_id_or_path:
         return False
     key = athlete_key.lower()
     src_str = str(source_id_or_path).lower()
 
-    # Derek Fisher harici sporcularda 2004 Spurs / Fisher spesifik varlıklar ASLA kullanılamaz
+    # Derek Fisher harici sporcularda Fisher spesifik 2004 Lakers/0.4s varlıklar ASLA kullanılamaz
     if "fisher" not in key:
-        fisher_spurs_terms = ["spurs", "fisher", "derek", "sbc_center", "2004_playoffs", "lakers_vs_spurs", "san_antonio", "trent_tucker"]
-        if any(term in src_str for term in fisher_spurs_terms):
+        fisher_specific_terms = ["derek_fisher", "fisher_0.4", "trent_tucker", "sbc_center_2004", "lakers_vs_spurs_2004", "fisher_turnaround", "fisher_freethrow"]
+        if any(term in src_str for term in fisher_specific_terms):
             return True
+        # Yalnızca Spurs sporcusu olmayan projelerde genel sbc_center / 2004_playoffs engellenir
+        if not any(sp in key for sp in ["ginobili", "manu", "duncan", "parker", "spurs"]):
+            if any(term in src_str for term in ["sbc_center", "2004_playoffs"]):
+                return True
 
     # James Harden harici sporcularda Harden spesifik varlıklar ASLA kullanılamaz
     if "harden" not in key:
@@ -400,7 +405,7 @@ def get_storyboard_for_athlete(athlete_key: str, topic: str = "") -> List[Tuple[
         ("video", f"{athlete_key}_clutch_shot", f"{clean_name} clutch scoring shot basketball action in NBA game"),
         ("image", f"{athlete_key}_photo_05_jump_shot", f"{clean_name} elevated jump shot release over defender on court"),
         ("video", f"{athlete_key}_defense_read", "NBA defender mirroring and guarding drive to rim on hardwood court"),
-        ("image", f"{athlete_key}_photo_06_crowd", f"{clean_name} celebrating with Denver Nuggets crowd in Ball Arena" if "jokic" in athlete_key else f"{clean_name} celebrating with home arena crowd spectators"),
+        ("image", f"{athlete_key}_photo_06_crowd", f"{clean_name} celebrating with home arena crowd spectators"),
         ("video", f"{athlete_key}_post_play", f"{clean_name} post up footwork and turnaround shot on NBA court"),
         ("image", f"{athlete_key}_photo_07_ball_handling", f"{clean_name} dribbling basketball on NBA hardwood court"),
         ("image", f"{athlete_key}_photo_08_intensity", f"{clean_name} intense game action on NBA basketball court"),
@@ -443,78 +448,76 @@ class VideoHarvester:
         self.vision_verifier = BasketballVisionVerifier()
 
     def get_athlete_video_sources(self, athlete_key: str) -> List[Dict[str, Any]]:
-        """Sporcu için sabit veya dinamik video kaynak listesini döndürür."""
-        if athlete_key in VIDEO_SOURCES and len(VIDEO_SOURCES[athlete_key]) >= 6:
+        """Sporcu için sabit veya %100 dinamik video kaynak listesini döndürür."""
+        curated_dir = PROJECT_ROOT / "assets" / "curated_sports" / "athletes" / athlete_key
+        has_local_curated = curated_dir.exists() and len(list(curated_dir.glob("*.mp4"))) >= 4
+
+        if athlete_key in VIDEO_SOURCES and len(VIDEO_SOURCES[athlete_key]) >= 6 and has_local_curated:
             return VIDEO_SOURCES[athlete_key]
 
         if hasattr(self, "_dynamic_sources") and athlete_key in self._dynamic_sources:
             return self._dynamic_sources[athlete_key]
 
-        sb = get_storyboard_for_athlete(athlete_key)
         clean_name = athlete_key.replace("_", " ").title()
-        dyn_sources = []
+        logger.info(f"🌐 [Dynamic Harvester] '{clean_name}' için 100% dinamik web/YouTube kaynakları keşfediliyor...")
 
-        video_items = [item for item in sb if item[0] == "video"]
-        for idx, (_, clip_label, concrete_query) in enumerate(video_items):
-            c_lower = concrete_query.lower()
-            l_lower = clip_label.lower()
-            team_affil = "Denver Nuggets" if "jokic" in athlete_key else "NBA"
-            if any(k in c_lower or k in l_lower for k in ["mocap", "wireframe", "laboratory", "sport_science"]):
-                search_q = f"ESPN Sport Science wireframe basketball {clean_name}"
-            elif any(k in c_lower or k in l_lower for k in ["brain", "synapse", "neural"]):
-                search_q = "scientific 3D animation neurology impulses visual cortex visual"
-            elif any(k in c_lower or k in l_lower for k in ["swish", "net"]):
-                search_q = f"{clean_name} {team_affil} shot swish through net slow motion NBA HD"
-            elif any(k in c_lower or k in l_lower for k in ["defense", "mirroring"]):
-                search_q = f"{clean_name} {team_affil} defense pick and roll highlights broadcast HD"
-            elif any(k in c_lower or k in l_lower for k in ["clutch", "buzzer", "winner"]):
-                search_q = f"{clean_name} {team_affil} clutch game winner shot NBA HD"
-            elif any(k in c_lower or k in l_lower for k in ["assist", "pass"]):
-                search_q = f"{clean_name} best passes assists NBA HD"
-            elif any(k in c_lower or k in l_lower for k in ["post", "pivot"]):
-                search_q = f"{clean_name} post moves highlights NBA HD"
-            elif any(k in c_lower or k in l_lower for k in ["sprint", "transition"]):
-                search_q = f"{clean_name} fastbreak sprint assist NBA game HD"
-            else:
-                action_words = clip_label.replace(athlete_key, "").replace("_", " ").strip()
-                search_q = f"{clean_name} {action_words or 'highlights'} NBA game HD"
-
-            fname = f"dyn_{athlete_key}_{idx:02d}_{clip_label}.mp4"
-            dyn_sources.append({
-                "url": f"ytsearch1:{search_q}{DYNAMIC_NEGATIVE_SEARCH_FILTER}",
-                "format": "bestvideo[height<=720][ext=mp4]/bestvideo[height<=720]/best",
-                "sections": "*00:10-00:35",
-                "filename": fname,
-                "source_id": f"src_dyn_{athlete_key}_{idx:02d}_{clip_label}",
-                "clips": [
-                    ("00:00:02.0", 2.0, clip_label)
-                ]
-            })
-
-        # Çeşitlilik için ek dinamik kaynaklar (Farklı maçlar, olimpiyat, playoff)
-        extra_dyn_queries = [
-            (f"{clean_name} top 10 plays NBA HD", f"{athlete_key}_top_plays"),
-            (f"{clean_name} playoff highlights NBA HD", f"{athlete_key}_playoffs"),
-            (f"{clean_name} buzzer beater game winner NBA HD", f"{athlete_key}_buzzer_beater"),
-            (f"{clean_name} Denver Nuggets clutch game winner NBA HD", f"{athlete_key}_clutch_gamewinner"),
+        # Exact subject name + user mandated negative filter queries with ytsearch5
+        search_queries = [
+            f"ytsearch5:{clean_name} NBA broadcast highlights HD -2k -nba_live -ps2 -gameplay -cover -amateur",
+            f"ytsearch5:{clean_name} signature move slow motion -2k -nba_live -ps2 -gameplay -cover -amateur",
+            f"ytsearch5:{clean_name} playoff highlights NBA HD -2k -nba_live -ps2 -gameplay -cover -amateur",
+            f"ytsearch5:{clean_name} clutch finish NBA game HD -2k -nba_live -ps2 -gameplay -cover -amateur",
+            f"ytsearch5:{clean_name} fastbreak assist eurostep layup NBA HD -2k -nba_live -ps2 -gameplay -cover -amateur"
         ]
-        start_idx = len(video_items)
-        for e_idx, (e_query, e_label) in enumerate(extra_dyn_queries):
-            fname = f"dyn_{athlete_key}_{start_idx + e_idx:02d}_{e_label}.mp4"
-            dyn_sources.append({
-                "url": f"ytsearch1:{e_query}{DYNAMIC_NEGATIVE_SEARCH_FILTER}",
-                "format": "bestvideo[height<=720][ext=mp4]/bestvideo[height<=720]/best",
-                "sections": "*00:10-00:35",
-                "filename": fname,
-                "source_id": f"src_dyn_{athlete_key}_{start_idx + e_idx:02d}_{e_label}",
-                "clips": [
-                    ("00:00:02.0", 2.0, e_label)
-                ]
-            })
+
+        dyn_sources = []
+        seen_vids = set()
+
+        for q_idx, q in enumerate(search_queries):
+            try:
+                cmd = [YT_DLP_BIN, "--get-id", "--no-playlist", q]
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+                if res.returncode == 0:
+                    for line in res.stdout.strip().splitlines():
+                        v_id = line.strip()
+                        if v_id and len(v_id) == 11 and v_id not in seen_vids:
+                            if is_source_banned_for_project(v_id, athlete_key):
+                                continue
+                            seen_vids.add(v_id)
+                            idx = len(dyn_sources)
+                            fname = f"dyn_{athlete_key}_{idx:02d}_{v_id}.mp4"
+                            dyn_sources.append({
+                                "url": f"https://www.youtube.com/watch?v={v_id}",
+                                "format": "bestvideo[height<=720][ext=mp4]/bestvideo[height<=720]/best",
+                                "sections": "*00:10-00:35",
+                                "filename": fname,
+                                "source_id": f"src_dyn_{athlete_key}_{v_id}",
+                                "clips": [
+                                    ("00:00:02.0", 2.0, f"{athlete_key}_action_{idx:02d}")
+                                ]
+                            })
+            except Exception as e:
+                logger.warning(f"⚠️ [Dynamic Harvester] Query '{q}' hatası: {e}")
+
+        # Eğer get-id herhangi bir sebeple boş döndüyse fallback olarak doğrudan ytsearch5 sorgularını ata
+        if not dyn_sources:
+            for q_idx, q in enumerate(search_queries):
+                fname = f"dyn_{athlete_key}_{q_idx:02d}.mp4"
+                dyn_sources.append({
+                    "url": q,
+                    "format": "bestvideo[height<=720][ext=mp4]/bestvideo[height<=720]/best",
+                    "sections": "*00:10-00:35",
+                    "filename": fname,
+                    "source_id": f"src_dyn_{athlete_key}_{q_idx:02d}",
+                    "clips": [
+                        ("00:00:02.0", 2.0, f"{athlete_key}_action_{q_idx:02d}")
+                    ]
+                })
 
         if not hasattr(self, "_dynamic_sources"):
             self._dynamic_sources = {}
         self._dynamic_sources[athlete_key] = dyn_sources
+        logger.info(f"🎯 [Dynamic Harvester] Toplam {len(dyn_sources)} adet tekil dinamik YouTube kaynağı oluşturuldu.")
         return dyn_sources
 
     def download_recipe_videos(self, athlete_key: str) -> Dict[str, Path]:
@@ -526,13 +529,15 @@ class VideoHarvester:
             fname = src["filename"]
             out_file = self.raw_videos_dir / fname
 
-            # Yerel arama ve önbellek kontrolü (sıfır bekleme ve offline dayanıklılık)
+            # Yerel arama ve önbellek kontrolü (Yalnızca sporcunun kendi klasörü veya /tmp)
             search_candidates = [
                 Path(f"/tmp/{fname}"),
-                Path(f"/Users/alienes/yt-oto-video/files/output/thebasketballshows/kontrol/exec_mat_20261104_224042_The_Deceleration_Secret_Behind/basketball_v2_work/raw_videos/{fname}"),
-                Path(f"/Users/alienes/yt-oto-video/files/output/thebasketballshows/kontrol/exec_mat_20261104_224042_The_Neurobiology_of_Derek_Fish/basketball_v2_work/raw_videos/{fname}"),
-                Path(f"/Users/alienes/yt-oto-video/files/assets/curated_sports/b_roll/videos/{fname}"),
+                PROJECT_ROOT / "assets" / "curated_sports" / "athletes" / athlete_key / fname,
             ]
+            for cand in search_candidates:
+                if not self.bypass_cache and cand.exists() and cand.stat().st_size > 200000:
+                    shutil.copy2(str(cand), str(out_file))
+                    break
 
             if self.bypass_cache and out_file.exists():
                 out_file.unlink(missing_ok=True)
@@ -542,25 +547,20 @@ class VideoHarvester:
                 continue
 
             logger.info(f"📥 [yt-dlp Dynamic/Recipe] {src['url']} ({src['sections']}) indiriliyor -> {fname}...")
-            cmd = [
-                YT_DLP_BIN,
-                src["url"],
-                "--download-sections", src["sections"],
-                "-f", src["format"],
-                "-o", str(out_file),
-                "--force-overwrites",
-                "--no-playlist",
-                "--quiet"
-            ]
-            try:
-                res = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
-                if out_file.exists() and out_file.stat().st_size > 200000:
-                    logger.info(f"✅ Video başarıyla indirildi: {fname} ({out_file.stat().st_size / (1024*1024):.1f} MB)")
-                    downloaded[fname] = out_file
-                else:
-                    logger.warning(f"⚠️ İndirme başarısız: {res.stderr[:200]}")
-            except Exception as e:
-                logger.warning(f"⚠️ yt-dlp hatası: {e}")
+            runner = YtDlpRunner()
+            success = runner.download_video_section(
+                url=src["url"],
+                output_path=out_file,
+                section=src["sections"],
+                format_spec=src["format"],
+                timeout=90,
+                min_bytes=200000
+            )
+            if success:
+                logger.info(f"✅ Video başarıyla indirildi: {fname} ({out_file.stat().st_size / (1024*1024):.1f} MB)")
+                downloaded[fname] = out_file
+            else:
+                logger.warning(f"⚠️ İndirme başarısız: {fname}")
 
         return downloaded
 
@@ -600,7 +600,7 @@ class VideoHarvester:
                 if source_id in seen_source_ids or (canonical_id and canonical_id in seen_canonical_ids):
                     break
                 
-                candidate_offsets = [start_ts, "00:00:04.0", "00:00:07.0", "00:00:10.0", "00:00:12.5"] if "dyn_" in fname else [start_ts]
+                candidate_offsets = ["00:00:00.5", "00:00:01.5", "00:00:02.5", "00:00:04.0"] if "dyn_" in fname else [start_ts]
 
                 for cur_ts in candidate_offsets:
                     out_clip = self.clips_dir / f"clip_{clip_counter:03d}_{clip_label}.mp4"
@@ -628,6 +628,8 @@ class VideoHarvester:
 
                     subprocess.run(ffmpeg_cmd, capture_output=True, timeout=30)
                     if not (out_clip.exists() and out_clip.stat().st_size > 50000):
+                        if out_clip.exists():
+                            out_clip.unlink(missing_ok=True)
                         continue
 
                     # 1. Kesim Sonrası Netlik & Çözünürlük Doğrulaması (Laplacian Floor >= 75.0)
@@ -1154,22 +1156,7 @@ class VideoHarvester:
                     "source_video_id": f"src_backup_{c.stem}"
                 })
 
-        # 2. Küratörlü 1080p B-roll videoları
-        if CURATED_BROLL_DIR.exists():
-            for b in sorted(CURATED_BROLL_DIR.glob("*.mp4")):
-                if str(b) not in used_set and b.name not in used_filenames and b.stat().st_size > 50000:
-                    if is_source_banned_for_project(b.name, athlete_key):
-                        continue
-                    backups.append({
-                        "type": "video",
-                        "path": str(b),
-                        "media_path": str(b),
-                        "mediaPath": str(b),
-                        "name": b.name,
-                        "source_video_id": f"src_broll_{b.stem}"
-                    })
-
-        # 3. Küratörlü fotoğraflar
+        # 2. Sporcunun kendi onaylı fotoğrafları (photos klasörü - Asla CURATED_BROLL_DIR veya başka sporcu klasörüne fallback yapılmaz)
         for p in sorted(self.photos_dir.glob("*.jpg")):
             if str(p) not in used_set and p.name not in used_filenames and p.stat().st_size > 30000:
                 if is_source_banned_for_project(p.name, athlete_key):

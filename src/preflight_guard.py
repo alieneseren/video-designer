@@ -11,10 +11,107 @@ import sys
 import os
 import json
 from pathlib import Path
+from typing import Optional
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE_DIR))
 sys.path.insert(0, str(BASE_DIR / "src"))
+
+class PreflightValidationError(Exception):
+    """
+    Kanal doğrulama veya ön uçuş kontrolleri başarısız olduğunda fırlatılır.
+    Örn: Avatarı eksik olan bir kanal için video üretimi tetiklendiğinde.
+    """
+    pass
+
+EXCLUDED_AVATAR_CHANNELS = {"reddit_stories", "whatsapp_chat", "whatsapp_stories"}
+EXCLUDED_AVATAR_CATEGORIES = {"reddit_stories", "whatsapp_chat", "whatsapp_stories"}
+
+def is_channel_avatar_exempt(channel_id: str, base_dir: Optional[Path] = None) -> bool:
+    """
+    Kanalın avatar zorunluluğundan muaf olup olmadığını kontrol eder.
+    
+    1. Doğrudan kimlik kontrolü (reddit_stories, whatsapp_chat, whatsapp_stories).
+    2. channels.json içerisindeki topic_category kontrolü.
+    """
+    if not channel_id or not isinstance(channel_id, str):
+        return False
+    cid_clean = channel_id.strip()
+    cid_lower = cid_clean.lower()
+    if cid_lower in EXCLUDED_AVATAR_CHANNELS or cid_lower in EXCLUDED_AVATAR_CATEGORIES:
+        return True
+
+    root = Path(base_dir).resolve() if base_dir else BASE_DIR
+    cfg_file = root / "config" / "channels.json"
+    if cfg_file.exists():
+        try:
+            cfg_data = json.loads(cfg_file.read_text(encoding="utf-8"))
+            for ch in cfg_data.get("channels", []):
+                if ch.get("channel_id") == cid_clean:
+                    cat = (ch.get("topic_category") or "").strip().lower()
+                    if cat in EXCLUDED_AVATAR_CATEGORIES:
+                        return True
+                    return False
+            for grp in cfg_data.get("groups", []):
+                if grp.get("id") == cid_clean or grp.get("group_id") == cid_clean:
+                    cat = (grp.get("topic_category") or "").strip().lower()
+                    if cat in EXCLUDED_AVATAR_CATEGORIES:
+                        return True
+                    return False
+        except Exception:
+            pass
+    return False
+
+def check_channel_avatar(channel_id: str, base_dir: Optional[Path] = None) -> bool:
+    """
+    Kanalın avatar dosyasını (assets/characters/<channel_id>/avatar.png) denetler.
+    
+    1. Doğrudan muafiyet: `channel_id` EXCLUDED_AVATAR_CHANNELS veya EXCLUDED_AVATAR_CATEGORIES içindeyse True döner.
+    2. Kategori bazlı muafiyet: `config/channels.json` taranır; kanalın topic_category değeri
+       EXCLUDED_AVATAR_CATEGORIES içindeyse True döner.
+    3. Muaf olmayan kanallarda `assets/characters/<channel_id>/avatar.png` aranır.
+       Eğer dosya yoksa Türkçe açıklayıcı hata mesajıyla `PreflightValidationError` fırlatır.
+    
+    Args:
+        channel_id: Doğrulanacak kanal kimliği (örn: 'novashorthes', 'reddit_stories')
+        base_dir: Testler veya harici kök dizinler için opsiyonel kök dizin yolu.
+    
+    Returns:
+        bool: Doğrulama başarılıysa True.
+        
+    Raises:
+        PreflightValidationError: Avatar dosyası eksikse.
+    """
+    if not channel_id or not isinstance(channel_id, str):
+        raise PreflightValidationError("Geçersiz veya boş kanal kimliği belirtildi.")
+
+    cid_clean = channel_id.strip()
+
+    # 1 & 2. Muafiyet kontrolü
+    if is_channel_avatar_exempt(cid_clean, base_dir=base_dir):
+        return True
+
+    root = Path(base_dir).resolve() if base_dir else BASE_DIR
+
+    # 3. Avatar dosyasının fiziksel varlık kontrolü
+    avatar_path = root / "assets" / "characters" / cid_clean / "avatar.png"
+    if avatar_path.exists() and avatar_path.is_file():
+        return True
+
+    # Bağıl yol gösterimi
+    try:
+        display_path = avatar_path.relative_to(root)
+    except ValueError:
+        display_path = avatar_path
+
+    raise PreflightValidationError(
+        f"🚨 [PREFLIGHT VALİDASYON HATASI] '{cid_clean}' kanalı için avatar bulunamadı!\n"
+        f"• Beklenen dosya konumu: {display_path}\n"
+        f"• Açıklama: Bu kanal formatı için video üretimine başlamadan önce bir kanal avatarı tanımlanmış olmalıdır.\n"
+        f"• Çözüm: Gemini Web Eklentisini açıp '👤 Kanal Avatarı' sekmesinden bu kanal için bir avatar oluşturun "
+        f"veya ilgili dizine 'avatar.png' dosyasını yükleyin.\n"
+        f"• Muaf kanallar/kategoriler: reddit_stories, whatsapp_chat, whatsapp_stories"
+    )
 
 def log_pass(msg):
     print(f"  ✅ PASS: {msg}")
@@ -23,7 +120,7 @@ def log_fail(msg):
     print(f"  ❌ FAIL: {msg}")
 
 def test_channels_config():
-    print("\n🔍 [1/4] Kanal Konfigürasyonları Doğrulanıyor (channels.json)...")
+    print("\n🔍 [1/5] Kanal Konfigürasyonları Doğrulanıyor (channels.json)...")
     cfg_file = BASE_DIR / "config" / "channels.json"
     if not cfg_file.exists():
         log_fail("config/channels.json bulunamadı!")
@@ -50,7 +147,7 @@ def test_channels_config():
         return False
 
 def test_localization_logic():
-    print("\n🔍 [2/4] Çok Dilli Senaryo Ayrıştırıcı Doğrulanıyor (localization_helper)...")
+    print("\n🔍 [2/5] Çok Dilli Senaryo Ayrıştırıcı Doğrulanıyor (localization_helper)...")
     try:
         from src.localization_helper import ensure_localized_script
     except Exception as e:
@@ -104,25 +201,25 @@ def test_localization_logic():
     return True
 
 def test_voice_cloning_integrity():
-    print("\n🔍 [3/4] Ses Klonlama ve Hybrid Model Entegrasyonu Doğrulanıyor...")
+    print("\n🔍 [3/5] Ses Klonlama ve Hybrid Model Entegrasyonu Doğrulanıyor...")
     try:
         from src.voice_clone_manager import VoiceCloneManager
         vcm = VoiceCloneManager()
         clones = vcm.list_clones()
         
-        # Hybrid ses klonu kayıtlı mı?
-        hybrid = next((c for c in clones if c.get("id") == "vc_alienes_kayit3_hybrid"), None)
-        if not hybrid:
-            log_fail("'vc_alienes_kayit3_hybrid' klon sesi sistemde bulunamadı!")
+        # Telif güvenli Yeni Kayıt 3 klonu kayıtlı mı?
+        safe_clone = next((c for c in clones if c.get("id") == "vc_1792868444"), None)
+        if not safe_clone:
+            log_fail("'vc_1792868444' (Yeni Kayıt 3) klon sesi sistemde bulunamadı!")
             return False
-        log_pass(f"Hybrid ses klonu aktif: {hybrid.get('name')} (Model: {hybrid.get('weights_path')})")
+        log_pass(f"Telifsiz klon ses aktif: {safe_clone.get('name')} (RVC: {safe_clone.get('rvc_pth_path')})")
         return True
     except Exception as e:
         log_fail(f"VoiceCloneManager doğrulama hatası: {e}")
         return False
 
 def test_all_channel_job_schemas():
-    print("\n🔍 [4/4] 4 Farklı Kanal Formatının İş Şemaları (Job Contracts) Simüle Ediliyor...")
+    print("\n🔍 [4/5] 4 Farklı Kanal Formatının İş Şemaları (Job Contracts) Simüle Ediliyor...")
     channels_to_test = [
         ("blackboxaudioo", "blackbox", "en"),
         ("tacticallcrayon", "tactical_crayon", "en"),
@@ -148,7 +245,7 @@ def test_all_channel_job_schemas():
             "edit_options": {
                 "hook_intro_effect": True,
                 "normalize_audio_loudness": True,
-                "voice_clone_id": "vc_alienes_kayit3_hybrid" if cid == "tacticallcrayon" else None
+                "voice_clone_id": "vc_1792868444" if cid == "tacticallcrayon" else None
             }
         }
         
@@ -168,6 +265,44 @@ def test_all_channel_job_schemas():
 
     return True
 
+def test_channel_avatar_preflight_guard():
+    print("\n🔍 [5/5] Kanal Avatarı Ön Uçuş Denetçisi (check_channel_avatar) Doğrulanıyor...")
+    # 1. Doğrudan muaf kanallar
+    assert check_channel_avatar("reddit_stories") is True
+    assert check_channel_avatar("whatsapp_chat") is True
+    assert check_channel_avatar("whatsapp_stories") is True
+    log_pass("Doğrudan muaf kimlikler (reddit_stories, whatsapp_chat, whatsapp_stories) onaylandı.")
+
+    # 2. channels.json üzerinden kategori muafiyeti (tr1_reddithikayeleri, yazanyazana vb.)
+    assert check_channel_avatar("tr1_reddithikayeleri") is True
+    assert check_channel_avatar("redditchroniclesa") is True
+    assert check_channel_avatar("yazanyazana") is True
+    assert check_channel_avatar("crazyychats") is True
+    log_pass("Kategori bazlı muaf kanallar (tr1_reddithikayeleri, yazanyazana vb.) onaylandı.")
+
+    # 3. Muaf olmayan ve avatarı eksik kanalda PreflightValidationError fırlatılmalı
+    try:
+        check_channel_avatar("test_non_existent_channel_xyz")
+        log_fail("Olmayan kanal için PreflightValidationError fırlatılmadı!")
+        return False
+    except PreflightValidationError as err:
+        err_msg = str(err)
+        assert "avatar bulunamadı" in err_msg
+        assert "Gemini" in err_msg
+        log_pass("Eksik avatar durumunda PreflightValidationError ve Türkçe çözüm rehberi doğrulandı.")
+
+    # 4. Geçici bir klasörde avatar.png varsa True dönmeli
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        char_dir = tmp_path / "assets" / "characters" / "mock_chan"
+        char_dir.mkdir(parents=True, exist_ok=True)
+        (char_dir / "avatar.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+        assert check_channel_avatar("mock_chan", base_dir=tmp_path) is True
+        log_pass("Fiziksel avatar.png dosyası varlığında onay başarıyla doğrulandı.")
+
+    return True
+
 def main():
     print("=" * 65)
     print("🛡️  PRE-FLIGHT REGRESSION GUARD - SİSTEM SAĞLIK TESTİ")
@@ -177,9 +312,10 @@ def main():
     t2 = test_localization_logic()
     t3 = test_voice_cloning_integrity()
     t4 = test_all_channel_job_schemas()
+    t5 = test_channel_avatar_preflight_guard()
     
     print("\n" + "=" * 65)
-    if t1 and t2 and t3 and t4:
+    if t1 and t2 and t3 and t4 and t5:
         print("🎉 TÜM KANALLAR VE MERKEZİ MODÜLLER SAĞLAM! (0 Regresyon)")
         print("=" * 65)
         return 0

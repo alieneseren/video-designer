@@ -111,13 +111,27 @@ class YouTubeUploader:
             status_body["privacyStatus"] = "private"
             status_body["publishAt"] = publish_at
 
+        eff_lang = None
+        try:
+            from channel_manager import ChannelManager
+            ch_obj = ChannelManager().get_channel(channel_id)
+            eff_lang = ch_obj.get("language") if ch_obj else None
+        except Exception:
+            try:
+                from src.channel_manager import ChannelManager
+                ch_obj = ChannelManager().get_channel(channel_id)
+                eff_lang = ch_obj.get("language") if ch_obj else None
+            except Exception:
+                eff_lang = None
+        default_lang = str(eff_lang or ("tr" if "tr" in channel_id.lower() or "yazan" in channel_id.lower() or "niyaz" in channel_id.lower() else "en")).lower()[:2]
+
         body = {
             "snippet": {
                 "title": title[:100],
                 "description": description[:5000],
                 "tags": tags[:30],
                 "categoryId": cat_id,
-                "defaultLanguage": "tr" if "tr" in channel_id or "yazan" in channel_id else "en",
+                "defaultLanguage": default_lang,
             },
             "status": status_body,
         }

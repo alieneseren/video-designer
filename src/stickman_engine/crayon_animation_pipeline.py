@@ -92,7 +92,7 @@ F16_COCKPIT_REAL = REAL_VEH_DIR / "f16_cockpit_flight.jpg"
 
 W, H = 1920, 1080
 FPS = 25
-RENDER_CACHE_VERSION = "crayon-story-visuals-v8"
+RENDER_CACHE_VERSION = "crayon-satire-broadcast-v1"
 
 def _find_optimal_ffmpeg() -> str:
     try:
@@ -4939,6 +4939,39 @@ def render_animated_scene(
     **kwargs
 ):
     dur = get_audio_duration(str(wav_path))
+
+    # 🎨 BROADCAST SATIRE ENGINE HOOK (Crayon Capital / Pentagon Satire)
+    chan = str(scene_data.get("channel_id") or _CURRENT_CHANNEL_ID or "").lower()
+    cat_val = str(scene_data.get("topic_category") or _CURRENT_TOPIC_CATEGORY or "").lower()
+    is_satire_channel = (
+        chan in ("tacticallcrayon", "tacticalcrayon", "satire_capital")
+        or cat_val in ("crayon_combat", "defense_finance")
+        or "crayon" in chan
+        or "crayon" in cat_val
+    )
+    if is_satire_channel:
+        try:
+            try:
+                from stickman_engine.satire_scenes import SatireSceneProducer
+            except (ImportError, ModuleNotFoundError):
+                from satire_scenes import SatireSceneProducer
+            satire_prod = SatireSceneProducer(width=W, height=H, fps=FPS)
+            satire_prod.render_smart_satire_scene(
+                output_path=str(output_mp4),
+                scene_data=scene_data,
+                idx=idx,
+                vehicle_name=vehicle_name,
+                duration_sec=dur,
+                audio_path=str(wav_path)
+            )
+            if output_mp4.is_file() and output_mp4.stat().st_size > 10000:
+                return
+        except Exception as e_satire:
+            import traceback
+            print(f"[CRAYON-ANIM] ⚠️ SatireSceneProducer hook uyarısı: {e_satire}\n{traceback.format_exc()}")
+            # Eğer sahne klibi üretilemediyse ve hata varsa doğrudan bildir
+            raise RuntimeError(f"SatireSceneProducer sahne {idx+1} render başarısız: {e_satire}")
+
     total_frames = max(25, int(dur * FPS))
 
     subshots, titles = select_scene_subshots(scene_data, idx, dur, vehicle_name)

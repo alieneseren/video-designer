@@ -21,27 +21,81 @@ router = APIRouter(tags=["Outputs"])
 settings_mgr = SettingsManager()
 
 
+def _natural_subfolder_key(path_obj: Path) -> tuple:
+    name = path_obj.name
+    m = re.match(r"^(?:bolum|part|shorts)_(\d+)", name, flags=re.IGNORECASE)
+    if m:
+        return (0, int(m.group(1)), name)
+    return (1, 0, name)
+
+
+def _read_series_meta(folder: Path) -> dict:
+    meta_path = folder / "series_meta.json"
+    if not meta_path.exists():
+        return {}
+    try:
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
 def _parse_metadata(folder: Path) -> dict:
-    """metadata.json veya metadata.txt dosyasını parse eder."""
-    result = {"title": "", "description": "", "tags": [], "narration": "", "plan_id": "", "language": "en", "created_at": ""}
+    """meta.json, metadata.json, video_info.json veya metadata.txt dosyasını parse eder."""
+    result = {
+        "title": "",
+        "description": "",
+        "tags": [],
+        "narration": "",
+        "plan_id": "",
+        "language": "en",
+        "created_at": "",
+        "series_folder": "",
+        "series_title": "",
+        "episode_number": None,
+        "total_episodes": None,
+        "thumbnail_path": "",
+    }
     json_path = folder / "metadata.json"
+    meta_json_path = folder / "meta.json"
+    info_json_path = folder / "video_info.json"
     txt_path = folder / "metadata.txt"
-    
-    if json_path.exists():
+
+    for candidate in (json_path, meta_json_path, info_json_path):
+        if not candidate.exists():
+            continue
         try:
-            data = json.loads(json_path.read_text(encoding="utf-8"))
-            result["title"] = data.get("title", "")
-            result["description"] = data.get("description", "")
-            result["tags"] = data.get("tags", [])
-            result["narration"] = data.get("narration", "")
-            result["plan_id"] = data.get("plan_id", "")
-            result["language"] = data.get("language", "en")
-            result["created_at"] = data.get("created_at", "")
-            return result
+            data = json.loads(candidate.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                continue
+            if not result["title"] and data.get("title"):
+                result["title"] = data.get("title", "")
+            if not result["description"] and data.get("description"):
+                result["description"] = data.get("description", "")
+            if not result["tags"] and data.get("tags"):
+                result["tags"] = data.get("tags", [])
+            if not result["narration"] and (data.get("narration") or data.get("script_text")):
+                result["narration"] = data.get("narration") or data.get("script_text") or ""
+            if not result["plan_id"] and (data.get("plan_id") or data.get("row_id")):
+                result["plan_id"] = str(data.get("plan_id") or data.get("row_id") or "")
+            if data.get("language") and result["language"] == "en":
+                result["language"] = data.get("language", "en")
+            if not result["created_at"] and data.get("created_at"):
+                result["created_at"] = data.get("created_at", "")
+            if not result["series_folder"] and data.get("series_folder"):
+                result["series_folder"] = data.get("series_folder", "")
+            if not result["series_title"] and data.get("series_title"):
+                result["series_title"] = data.get("series_title", "")
+            if result["episode_number"] is None and data.get("episode_number") is not None:
+                result["episode_number"] = data.get("episode_number")
+            if result["total_episodes"] is None and data.get("total_episodes") is not None:
+                result["total_episodes"] = data.get("total_episodes")
+            if not result["thumbnail_path"] and data.get("thumbnail_path"):
+                result["thumbnail_path"] = data.get("thumbnail_path", "")
         except Exception as e:
-            print(f"[META] JSON Parse hatası ({json_path}): {e}")
-            
-    if txt_path.exists():
+            print(f"[META] JSON Parse hatası ({candidate}): {e}")
+
+    if (not result["title"] or not result["description"]) and txt_path.exists():
         try:
             content = txt_path.read_text(encoding="utf-8")
             lines = content.splitlines()
@@ -93,18 +147,28 @@ def _parse_metadata(folder: Path) -> dict:
             if current_section and section_lines:
                 sections[current_section] = "\n".join(section_lines).strip()
                 
-            result["title"] = sections.get("TITLE", "")
-            result["description"] = sections.get("DESCRIPTION", "")
-            tags_raw = sections.get("TAGS", "")
-            result["tags"] = [t.strip() for t in tags_raw.split(",") if t.strip()]
-            result["narration"] = sections.get("NARRATION", "")
+                result["title"] = result["title"] or sections.get("TITLE", "")
+            result["description"] = result["description"] or sections.get("DESCRIPTION", "")
+            if not result["tags"]:
+                tags_raw = sections.get("TAGS", "")
+                result["tags"] = [t.strip() for t in tags_raw.split(",") if t.strip()]
+            result["narration"] = result["narration"] or sections.get("NARRATION", "")
         except Exception as e:
             print(f"[META] TXT Parse hatası ({txt_path}): {e}")
             
     return result
 
 
-def _parse_video_folder(folder: Path, channel_id: str, category: str, out_path: Path, channel_map: dict, parent_folder_name: str = None, channel_config: dict = None):
+def _parse_video_folder(
+    folder: Path,
+    channel_id: str,
+    category: str,
+    out_path: Path,
+    channel_map: dict,
+    parent_folder_name: str = None,
+    channel_config: dict = None,
+    series_meta: dict = None,
+):
     video_file = folder / "final.mp4"
     meta_parsed = _parse_metadata(folder)
     
@@ -152,7 +216,33 @@ def _parse_video_folder(folder: Path, channel_id: str, category: str, out_path: 
         created_dt = ""
         
     created_at = meta_parsed.get("created_at") or created_dt
-    
+
+    thumb_path = meta_parsed.get("thumbnail_path") or extra.get("thumbnail_path") or ""
+    if not thumb_path:
+        for tname in ("thumbnail.jpg", "thumbnail.png", "thumbnail.webp"):
+            if (folder / tname).exists():
+                thumb_path = str(folder / tname)
+                break
+    thumb_url = ""
+    if thumb_path:
+        try:
+            rel_thumb = Path(thumb_path).relative_to(out_path)
+            thumb_url = f"/output/{str(rel_thumb).replace(os.sep, '/')}"
+        except Exception:
+            if (folder / Path(thumb_path).name).exists():
+                thumb_url = f"/output/{folder_name}/{Path(thumb_path).name}"
+
+    ep_num = meta_parsed.get("episode_number") if meta_parsed.get("episode_number") is not None else extra.get("episode_number")
+    if ep_num is None:
+        m_ep = re.match(r"^(?:bolum|part)_(\d+)", folder.name, flags=re.IGNORECASE)
+        if m_ep:
+            ep_num = int(m_ep.group(1))
+
+    s_meta = series_meta if isinstance(series_meta, dict) else {}
+    total_eps = meta_parsed.get("total_episodes") or extra.get("total_episodes") or s_meta.get("total_episodes")
+    series_folder = meta_parsed.get("series_folder") or s_meta.get("series_folder") or (parent_folder_name if (ep_num is not None or bool(s_meta)) else "")
+    series_title = meta_parsed.get("series_title") or s_meta.get("series_title") or ""
+
     return {
         "folder": folder_name,
         "folder_path": str(folder),
@@ -165,6 +255,14 @@ def _parse_video_folder(folder: Path, channel_id: str, category: str, out_path: 
         "language": meta_parsed["language"],
         "channel_id": channel_id,
         "channel_name": channel_map.get(channel_id, channel_id),
+        "youtube_handle": (channel_config.get("youtube_handle") or "") if channel_config else "",
+        "parent_folder": parent_folder_name or "",
+        "series_folder": series_folder,
+        "series_title": series_title,
+        "episode_number": ep_num,
+        "total_episodes": total_eps,
+        "thumbnail_path": thumb_path,
+        "thumbnail_url": thumb_url,
         "shorts_mode": extra.get("shorts_mode", False) or (parent_folder_name is not None) or ("shorts_" in folder.name),
         "transition": extra.get("transition", "fade"),
         "resolution": extra.get("resolution", ""),
@@ -338,15 +436,43 @@ def list_output_videos():
                     if not folder.is_dir() or folder.name.startswith("."):
                         continue
                     
+                    s_meta = _read_series_meta(folder)
                     video_file = folder / "final.mp4"
                     if video_file.exists():
-                        videos.append(_parse_video_folder(folder, channel_folder.name, category, out_path, channel_map, channel_config=ch_cfg))
-                        
-                    for subfolder in folder.iterdir():
-                        if subfolder.is_dir() and subfolder.name.startswith("shorts_"):
-                            sub_video_file = subfolder / "final.mp4"
-                            if sub_video_file.exists():
-                                videos.append(_parse_video_folder(subfolder, channel_folder.name, category, out_path, channel_map, parent_folder_name=folder.name, channel_config=ch_cfg))
+                        videos.append(
+                            _parse_video_folder(
+                                folder,
+                                channel_folder.name,
+                                category,
+                                out_path,
+                                channel_map,
+                                channel_config=ch_cfg,
+                                series_meta=s_meta,
+                            )
+                        )
+
+                    for subfolder in sorted(folder.iterdir(), key=_natural_subfolder_key):
+                        if not subfolder.is_dir():
+                            continue
+                        is_nested_video = (
+                            subfolder.name.startswith("shorts_")
+                            or subfolder.name.startswith("bolum_")
+                            or subfolder.name.startswith("part_")
+                            or bool(s_meta)
+                        )
+                        if is_nested_video and (subfolder / "final.mp4").exists():
+                            videos.append(
+                                _parse_video_folder(
+                                    subfolder,
+                                    channel_folder.name,
+                                    category,
+                                    out_path,
+                                    channel_map,
+                                    parent_folder_name=folder.name,
+                                    channel_config=ch_cfg,
+                                    series_meta=s_meta,
+                                )
+                            )
 
     # 2. Eski yapıyı tara
     for folder in out_path.iterdir():
@@ -427,7 +553,22 @@ def list_output_videos():
             "uploaded_tiktok": uploaded_tiktok,
         })
 
-    videos.sort(key=lambda x: x["created_at"], reverse=True)
+    series_anchor = {}
+    for item in videos:
+        sf = item.get("series_folder")
+        if sf:
+            prev = series_anchor.get(sf, "")
+            cur = item.get("created_at") or ""
+            if cur >= prev:
+                series_anchor[sf] = cur
+
+    videos.sort(
+        key=lambda x: (
+            (series_anchor.get(x["series_folder"]) if x.get("series_folder") else x.get("created_at")) or "",
+            -(int(x.get("episode_number") or 0)),
+        ),
+        reverse=True,
+    )
     return videos
 
 
@@ -435,11 +576,31 @@ def list_output_videos():
 def archive_video(folder_name: str):
     """Video klasörünü yuklenecek/ altından yuklenen/ altına taşır."""
     output_dir = settings_mgr.get("output_dir", "output")
-    folder     = Path(output_dir) / folder_name
+    clean_name = unquote(folder_name)
+    folder     = Path(output_dir) / clean_name
     if not folder.exists():
-        raise HTTPException(status_code=404, detail="Klasör bulunamadı.")
-    
-    parts = Path(folder_name).parts
+        folder = Path(output_dir) / folder_name
+        if not folder.exists():
+            raise HTTPException(status_code=404, detail="Klasör bulunamadı.")
+
+    parts = Path(clean_name).parts
+    if len(parts) >= 4 and parts[1] == "yuklenecek":
+        channel_id = parts[0]
+        folder_basename = parts[2]
+        sub_rel = Path(*parts[3:])
+        dest_parent = Path(output_dir) / channel_id / "yuklenen" / folder_basename
+        dest_parent.mkdir(parents=True, exist_ok=True)
+        src_series_meta = Path(output_dir) / channel_id / "yuklenecek" / folder_basename / "series_meta.json"
+        if src_series_meta.exists() and not (dest_parent / "series_meta.json").exists():
+            shutil.copy2(src_series_meta, dest_parent / "series_meta.json")
+        dest_folder = dest_parent / sub_rel
+        dest_folder.parent.mkdir(parents=True, exist_ok=True)
+        if dest_folder.exists():
+            shutil.rmtree(dest_folder)
+        folder.rename(dest_folder)
+        tag_archived_folder(dest_folder, retention_days=20)
+        new_folder_name = f"{channel_id}/yuklenen/{folder_basename}/{sub_rel.as_posix()}"
+        return {"success": True, "folder": new_folder_name, "archived": True}
     if len(parts) >= 3 and parts[1] == "yuklenecek":
         channel_id = parts[0]
         folder_basename = parts[2]
@@ -464,9 +625,30 @@ def archive_video(folder_name: str):
 def unarchive_video(folder_name: str):
     """Arşivlenmiş videoyu yuklenen/ altından yuklenecek/ altına geri taşır."""
     output_dir = settings_mgr.get("output_dir", "output")
-    folder     = Path(output_dir) / folder_name
-    
-    parts = Path(folder_name).parts
+    clean_name = unquote(folder_name)
+    folder     = Path(output_dir) / clean_name
+    if not folder.exists():
+        folder = Path(output_dir) / folder_name
+
+    parts = Path(clean_name).parts
+    if len(parts) >= 4 and parts[1] == "yuklenen":
+        channel_id = parts[0]
+        folder_basename = parts[2]
+        sub_rel = Path(*parts[3:])
+        dest_parent = Path(output_dir) / channel_id / "yuklenecek" / folder_basename
+        dest_parent.mkdir(parents=True, exist_ok=True)
+        src_series_meta = Path(output_dir) / channel_id / "yuklenen" / folder_basename / "series_meta.json"
+        if src_series_meta.exists() and not (dest_parent / "series_meta.json").exists():
+            shutil.copy2(src_series_meta, dest_parent / "series_meta.json")
+        dest_folder = dest_parent / sub_rel
+        dest_folder.parent.mkdir(parents=True, exist_ok=True)
+        if folder.exists():
+            if dest_folder.exists():
+                shutil.rmtree(dest_folder)
+            folder.rename(dest_folder)
+            new_folder_name = f"{channel_id}/yuklenecek/{folder_basename}/{sub_rel.as_posix()}"
+            return {"success": True, "folder": new_folder_name, "archived": False}
+        raise HTTPException(status_code=404, detail="Klasör bulunamadı.")
     if len(parts) >= 3 and parts[1] == "yuklenen":
         channel_id = parts[0]
         folder_basename = parts[2]
@@ -520,15 +702,16 @@ def update_upload_status(folder_name: str, payload: dict):
         
     archived = False
     new_folder_name = folder_name
-    parts = Path(folder_name).parts
+    parts = Path(unquote(folder_name)).parts
     channel_id = parts[0] if len(parts) >= 1 else ""
-    
-    if len(parts) >= 4 and parts[3].startswith("shorts_"):
+
+    if len(parts) >= 4:
         parent_folder = Path(output_dir) / parts[0] / parts[1] / parts[2]
     else:
         parent_folder = folder
-        
-    ch_mgr = ChannelManager()
+
+    cfg_file = Path(__file__).resolve().parent.parent.parent / "config" / "channels.json"
+    ch_mgr = ChannelManager(str(cfg_file) if cfg_file.exists() else "config/channels.json")
     channel = ch_mgr.get_channel(channel_id)
     
     def is_item_all_uploaded(info_file_path: Path):
@@ -554,15 +737,23 @@ def update_upload_status(folder_name: str, payload: dict):
     is_group_completed = False
     if len(parts) >= 3 and parts[1] == "yuklenecek":
         parent_info = parent_folder / "video_info.json"
-        if is_item_all_uploaded(parent_info):
-            all_shorts_done = True
-            for sub in parent_folder.iterdir():
-                if sub.is_dir() and sub.name.startswith("shorts_"):
-                    if not is_item_all_uploaded(sub / "video_info.json"):
-                        all_shorts_done = False
-                        break
-            if all_shorts_done:
-                is_group_completed = True
+        nested_items = [
+            sub
+            for sub in parent_folder.iterdir()
+            if sub.is_dir()
+            and (
+                sub.name.startswith("shorts_")
+                or sub.name.startswith("bolum_")
+                or sub.name.startswith("part_")
+                or ((parent_folder / "series_meta.json").exists() and (sub / "final.mp4").exists())
+            )
+        ]
+        parent_has_video = (parent_folder / "final.mp4").exists() or parent_info.exists()
+        if parent_has_video:
+            if is_item_all_uploaded(parent_info):
+                is_group_completed = all(is_item_all_uploaded(sub / "video_info.json") for sub in nested_items)
+        elif nested_items:
+            is_group_completed = all(is_item_all_uploaded(sub / "video_info.json") for sub in nested_items)
 
     if is_group_completed:
         folder_basename = parts[2]
@@ -589,7 +780,10 @@ def update_upload_status(folder_name: str, payload: dict):
         try:
             from content_planner import ContentPlanner
             planner = ContentPlanner(Path(output_dir) / channel_id)
-            plan_id = extra.get("plan_id")
+            plan_id = extra.get("plan_id") or extra.get("row_id")
+            if not plan_id:
+                meta_fallback = _parse_metadata(folder)
+                plan_id = meta_fallback.get("plan_id")
             if plan_id:
                 planner.mark_as_uploaded(plan_id)
         except Exception as plan_sync_err:

@@ -1,0 +1,273 @@
+{
+  "id": "ep01_diyetteyim",
+  "title": "Kızın Yanında Diyetteyim Dedikten 5 Dk Sonra",
+  "lang": "tr",
+  "fps": 30,
+  "set": "cafe",
+  "show_subtitles": true,
+  "bgm": "sneaky_snitch.mp3",
+  "bgm_level": "subtle",
+  "beat_pause_sec": 0.14,
+  "viral_tempo": 1.07,
+  "tail_hold_sec": 0.45,
+  "hook_duration_sec": 4.8,
+  "hook_lines": [
+    { "text": "KIZIN YANINDA", "highlight": false },
+    { "text": "'DİYETTEYİM' DEDİKTEN", "highlight": true },
+    { "text": "5 DAKİKA SONRA:", "highlight": false }
+  ],
+  "cast_overrides": {
+    "mert": {
+      "voice_clone_id": "vc_alienes_kayit3_hybrid"
+    },
+    "defne": {
+      "voice_clone_id": "vc_story_cast_female_young"
+    },
+    "kaan": {
+      "voice_clone_id": "vc_story_cast_male_deep"
+    }
+  },
+  "beats": [
+    {
+      "id": "B01",
+      "camera": "two_shot",
+      "cam_motion": "slow_zoom_in",
+      "table_props": { "tea": true, "iced_drink": true, "feast_state": "hidden" },
+      "characters": {
+        "mert":  { "visible": true, "expr": "smug",  "pose": "hold_tea", "facing": "right" },
+        "defne": { "visible": true, "expr": "happy", "pose": "idle",     "facing": "left" },
+        "kaan":  { "visible": false }
+      },
+      "speech": {
+        "speaker": "defne",
+        "text": "Mert sen de bir şeyler söyleseydin ya, aç kalma şimdi."
+      }
+    },
+    {
+      "id": "B02",
+      "camera": "cu_mert",
+      "cam_motion": "punch_in",
+      "table_props": { "tea": true, "iced_drink": true, "feast_state": "hidden" },
+      "characters": {
+        "mert":  { "visible": true, "expr": "smug", "pose": "hold_tea", "facing": "right", "fx": ["sparkles"], "pop": true },
+        "defne": { "visible": true, "expr": "normal", "pose": "idle", "facing": "left" },
+        "kaan":  { "visible": false }
+      },
+      "speech": {
+        "speaker": "mert",
+        "text": "Yok canım ya, ben akşamları hiç yemiyorum. Sadece bir çay yeter bana."
+      },
+      "sfx": [
+        { "type": "ping", "at": "end", "gain": 0.7 }
+      ]
+    },
+    {
+      "id": "B03",
+      "camera": "cu_defne",
+      "table_props": { "tea": true, "iced_drink": true, "feast_state": "hidden" },
+      "characters": {
+        "mert":  { "visible": true, "expr": "smug", "pose": "idle", "facing": "right" },
+        "defne": { "visible": true, "expr": "closed_laugh", "pose": "idle", "facing": "left", "pop": true },
+        "kaan":  { "visible": false }
+      },
+      "speech": {
+        "speaker": "defne",
+        "text": "Vay be, helal olsun valla. İradene hayran kaldım."
+      }
+    },
+    {
+      "id": "B04",
+      "camera": "wide",
+      "intertitle": "5 DAKİKA\nSONRA...",
+      "duration": 1.05,
+      "characters": {},
+      "speech": null,
+      "sfx": [
+        { "type": "whoosh_fast", "at": "start", "gain": 0.85 }
+      ]
+    },
+    {
+      "id": "B05",
+      "camera": "wide",
+      "cam_motion": "slow_zoom_out",
+      "table_props": { "tea": true, "iced_drink": true, "feast_state": "full" },
+      "characters": {
+        "mert":  { "visible": true, "expr": "shock", "pose": "idle", "facing": "right" },
+        "defne": { "visible": true, "expr": "happy", "pose": "wave", "facing": "left" },
+        "kaan":  { "visible": true, "expr": "happy", "pose": "hold_plate", "facing": "left", "layer": "back", "x": 545, "y": 1315, "pop": true }
+      },
+      "speech": {
+        "speaker": "kaan",
+        "text": "Selam gençler! Şu dev menüyü ortaya koydum, afiyet olsun."
+      },
+      "sfx": [
+        { "type": "stamp", "at": "mid", "gain": 0.85 }
+      ]
+    },
+    {
+      "id": "B06",
+      "camera": "table_insert",
+      "cam_motion": "slow_zoom_in",
+      "duration": 1.15,
+      "table_props": { "tea": true, "iced_drink": true, "feast_state": "full" },
+      "characters": {
+        "mert":  { "visible": true, "expr": "drool", "pose": "lean_in", "facing": "right" },
+        "defne": { "visible": true, "expr": "happy", "pose": "idle", "facing": "left" },
+        "kaan":  { "visible": true, "expr": "happy", "pose": "hips", "facing": "left", "layer": "back", "x": 545, "y": 1315 }
+      },
+      "speech": null,
+      "sfx": [
+        { "type": "pop", "at": "start", "gain": 0.8 }
+      ]
+    },
+    {
+      "id": "B07",
+      "camera": "extreme_mert",
+      "cam_shake": 0.72,
+      "cam_shake_sustained": true,
+      "duration": 1.35,
+      "table_props": { "tea": true, "iced_drink": true, "feast_state": "full" },
+      "characters": {
+        "mert":  { "visible": true, "expr": "drool", "pose": "clutch_stomach", "facing": "right", "fx": ["rumble", "sweat"], "pop": true },
+        "defne": { "visible": true, "expr": "normal", "pose": "idle", "facing": "left" },
+        "kaan":  { "visible": true, "expr": "suspicious", "pose": "hips", "facing": "left", "layer": "back", "x": 545, "y": 1315 }
+      },
+      "speech": null,
+      "sfx": [
+        { "type": "stomach_growl", "at": "start", "dur": 1.25, "gain": 0.95 }
+      ]
+    },
+    {
+      "id": "B08",
+      "camera": "cu_kaan",
+      "table_props": { "tea": true, "iced_drink": true, "feast_state": "full" },
+      "characters": {
+        "mert":  { "visible": true, "expr": "panic", "pose": "clutch_stomach", "facing": "right", "fx": ["sweat"] },
+        "defne": { "visible": true, "expr": "suspicious", "pose": "idle", "facing": "left" },
+        "kaan":  { "visible": true, "expr": "suspicious", "pose": "shrug", "facing": "left", "layer": "back", "x": 545, "y": 1315, "pop": true }
+      },
+      "speech": {
+        "speaker": "kaan",
+        "text": "Oğlum bu gök gürültüsü senin midenden mi geldi?"
+      }
+    },
+    {
+      "id": "B09",
+      "camera": "cu_mert",
+      "cam_motion": "punch_in",
+      "table_props": { "tea": true, "iced_drink": true, "feast_state": "full" },
+      "characters": {
+        "mert":  { "visible": true, "expr": "panic", "pose": "hands_up", "facing": "right", "fx": ["sweat", "blush"], "pop": true },
+        "defne": { "visible": true, "expr": "normal", "pose": "idle", "facing": "left" },
+        "kaan":  { "visible": true, "expr": "deadpan", "pose": "hips", "facing": "left", "layer": "back", "x": 545, "y": 1315 }
+      },
+      "speech": {
+        "speaker": "mert",
+        "text": "Ne alakası var ya, dışarıda kamyon geçti herhalde!"
+      }
+    },
+    {
+      "id": "B10",
+      "camera": "cu_defne",
+      "table_props": { "tea": true, "iced_drink": true, "feast_state": "full" },
+      "characters": {
+        "mert":  { "visible": true, "expr": "normal", "pose": "idle", "facing": "right" },
+        "defne": { "visible": true, "expr": "happy", "pose": "walk_out", "facing": "right" },
+        "kaan":  { "visible": true, "expr": "normal", "pose": "hips", "facing": "left", "layer": "back", "x": 545, "y": 1315 }
+      },
+      "speech": {
+        "speaker": "defne",
+        "text": "Ben bir elimi yıkayıp geliyorum, hemen dönerim."
+      }
+    },
+    {
+      "id": "B11",
+      "camera": "cu_mert",
+      "cam_motion": "punch_in",
+      "speed_lines": true,
+      "table_props": { "tea": true, "iced_drink": true, "feast_state": "full" },
+      "characters": {
+        "mert":  { "visible": true, "expr": "smug", "pose": "lean_in", "facing": "right", "fx": ["exclaim"], "pop": true },
+        "defne": { "visible": false },
+        "kaan":  { "visible": true, "expr": "normal", "pose": "hips", "facing": "left", "layer": "back", "x": 545, "y": 1315 }
+      },
+      "speech": {
+        "speaker": "mert",
+        "text": "Tamam gitti! Saldır!",
+        "tempo": 1.12
+      },
+      "sfx": [
+        { "type": "whoosh", "at": "start", "gain": 0.85 }
+      ]
+    },
+    {
+      "id": "B12",
+      "camera": "over_table",
+      "speed_lines": true,
+      "cam_shake": 0.55,
+      "cam_shake_sustained": true,
+      "duration": 1.85,
+      "table_props": { "tea": true, "iced_drink": true, "feast_state": "half" },
+      "characters": {
+        "mert":  { "visible": true, "expr": "drool", "pose": "eating_frenzy", "facing": "right", "x": 355, "fx": ["crumbs"] },
+        "defne": { "visible": false },
+        "kaan":  { "visible": true, "expr": "shock", "pose": "hands_up", "facing": "left", "layer": "back", "x": 595, "y": 1315, "fx": ["shock_lines"], "pop": true }
+      },
+      "speech": null,
+      "sfx": [
+        { "type": "munch_fast", "at": "start", "dur": 1.75, "gain": 0.95 }
+      ]
+    },
+    {
+      "id": "B13",
+      "camera": "wide",
+      "flash": true,
+      "table_props": { "tea": true, "iced_drink": true, "feast_state": "empty" },
+      "characters": {
+        "mert":  { "visible": true, "expr": "stuffed", "pose": "idle", "facing": "right", "fx": ["sweat", "blush"] },
+        "defne": { "visible": true, "expr": "shock", "pose": "walk_in", "facing": "left", "fx": ["question"], "pop": true },
+        "kaan":  { "visible": true, "expr": "deadpan", "pose": "facepalm", "facing": "left", "layer": "back", "x": 545, "y": 1315 }
+      },
+      "speech": {
+        "speaker": "defne",
+        "text": "Aa, tabak bomboş! Mert, bütün yemeği sen mi yedin?"
+      },
+      "sfx": [
+        { "type": "impact", "at": "start", "gain": 0.8 }
+      ]
+    },
+    {
+      "id": "B14",
+      "camera": "extreme_mert",
+      "cam_motion": "punch_in",
+      "table_props": { "tea": true, "iced_drink": true, "feast_state": "empty" },
+      "characters": {
+        "mert":  { "visible": true, "expr": "stuffed", "pose": "shrug", "facing": "right", "fx": ["sweat", "blush"], "pop": true },
+        "defne": { "visible": true, "expr": "shock", "pose": "idle", "facing": "left" },
+        "kaan":  { "visible": true, "expr": "angry", "pose": "facepalm", "facing": "left", "layer": "back", "x": 545, "y": 1315 }
+      },
+      "speech": {
+        "speaker": "mert",
+        "text": "Yok ya, soğumasın diye ağzımda saklıyordum!"
+      },
+      "sfx": [
+        { "type": "boing", "at": "end", "gain": 0.9 }
+      ]
+    },
+    {
+      "id": "B15",
+      "camera": "wide",
+      "duration": 1.35,
+      "table_props": { "tea": true, "iced_drink": true, "feast_state": "empty" },
+      "characters": {
+        "mert":  { "visible": true, "expr": "stuffed", "pose": "shrug", "facing": "right", "fx": ["sweat", "blush"] },
+        "defne": { "visible": true, "expr": "closed_laugh", "pose": "hands_up", "facing": "left", "pop": true },
+        "kaan":  { "visible": true, "expr": "angry", "pose": "hips", "facing": "left", "layer": "back", "x": 545, "y": 1315, "fx": ["anger"] }
+      },
+      "speech": null,
+      "sfx": [
+        { "type": "pop", "at": "start", "gain": 0.7 }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "name": "egghead-toon-story-engine",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "dependencies": {
+    "puppeteer-core": "25.18.1",
+    "three": "0.170.0"
+  }
+}

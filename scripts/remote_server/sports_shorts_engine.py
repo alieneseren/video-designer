@@ -67,7 +67,7 @@ except ImportError:
             fallback_engine = None
             asset_fetcher = None
 
-PIXABAY_API_KEY = os.environ.get("PIXABAY_API_KEY", "57648418-49ecb0060f2db281a386d04cf")
+PIXABAY_API_KEY = os.environ.get("PIXABAY_API_KEY", "")
 FFMPEG = shutil.which("ffmpeg") or "ffmpeg"
 WIKIMEDIA_USER_AGENT = "ShortStudioVideoWorker/2.0 (mailto:alienees@gmail.com)"
 BROWSER_USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"

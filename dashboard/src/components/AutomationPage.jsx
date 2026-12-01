@@ -233,7 +233,8 @@ export default function AutomationPage({ channels = [], groups = [], onNavigateS
         body: JSON.stringify({
           channel_id: video.channel_id,
           job_id: video.job_id,
-          delete_remote: true
+          delete_remote: true,
+          force: true
         })
       });
       const data = await res.json();

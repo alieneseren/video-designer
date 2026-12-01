@@ -45,6 +45,312 @@ DEFAULT_EDIT_OPTIONS = {
     "voice_clone_id": None,          # None → global aktif ses klonu kullanılır
 }
 
+def _clean_str_list(val) -> list[str]:
+    if isinstance(val, str):
+        items = [x.strip() for x in val.split(",") if x.strip()]
+    elif isinstance(val, list):
+        items = [str(x).strip() for x in val if str(x).strip()]
+    else:
+        return []
+    seen = set()
+    out = []
+    for item in items:
+        key = item.lower()
+        if key not in seen:
+            seen.add(key)
+            out.append(item)
+    return out
+
+
+def normalize_code_video_style(raw: dict | None) -> dict:
+    """Normalizes and validates a channel's custom Gemini Code-to-Video style profile."""
+    if not isinstance(raw, dict):
+        raise ValueError("Stil verisi geçerli bir JSON nesnesi olmalıdır.")
+
+    mascot_raw = raw.get("mascot_and_host") if isinstance(raw.get("mascot_and_host"), dict) else {}
+    vis_raw = raw.get("visual_direction") if isinstance(raw.get("visual_direction"), dict) else {}
+    narr_raw = raw.get("narration_style") if isinstance(raw.get("narration_style"), dict) else {}
+    meta_raw = raw.get("metadata_rules") if isinstance(raw.get("metadata_rules"), dict) else {}
+
+    style_name = str(raw.get("style_name") or raw.get("name") or "Özel Kanal Stili").strip()[:100]
+    summary = str(raw.get("summary") or "").strip()[:500]
+    if not style_name:
+        style_name = "Özel Kanal Stili"
+
+    try:
+        pacing_wpm = int(narr_raw.get("pacing_wpm") or 125)
+    except (TypeError, ValueError):
+        pacing_wpm = 125
+    pacing_wpm = max(80, min(200, pacing_wpm))
+
+    def _safe_hex(val, default):
+        s = str(val or "").strip()
+        if len(s) in (4, 7, 9) and s.startswith("#"):
+            return s
+        return default
+
+    return {
+        "style_name": style_name,
+        "summary": summary,
+        "mascot_and_host": {
+            "has_mascot": bool(mascot_raw.get("has_mascot", False)),
+            "name": str(mascot_raw.get("name") or "").strip()[:100],
+            "visual_description": str(mascot_raw.get("visual_description") or "").strip()[:600],
+            "placement": str(mascot_raw.get("placement") or "").strip()[:200],
+        },
+        "visual_direction": {
+            "theme_color": _safe_hex(vis_raw.get("theme_color"), "#8b5cf6"),
+            "accent_color": _safe_hex(vis_raw.get("accent_color"), "#06b6d4"),
+            "background_mood": str(vis_raw.get("background_mood") or "").strip()[:300],
+            "typography_and_hud": str(vis_raw.get("typography_and_hud") or "").strip()[:300],
+            "animation_pacing": str(vis_raw.get("animation_pacing") or "").strip()[:300],
+            "media_preference": str(vis_raw.get("media_preference") or "").strip()[:200],
+        },
+        "narration_style": {
+            "tone": str(narr_raw.get("tone") or "").strip()[:300],
+            "pacing_wpm": pacing_wpm,
+            "hook_formula": str(narr_raw.get("hook_formula") or "").strip()[:300],
+            "outro_formula": str(narr_raw.get("outro_formula") or "").strip()[:300],
+            "forbidden_elements": _clean_str_list(narr_raw.get("forbidden_elements")),
+        },
+        "metadata_rules": {
+            "title_format": str(meta_raw.get("title_format") or "").strip()[:200],
+            "description_template": str(meta_raw.get("description_template") or "").strip()[:600],
+            "default_hashtags": _clean_str_list(meta_raw.get("default_hashtags")),
+            "default_tags": _clean_str_list(meta_raw.get("default_tags")),
+            "forbidden_tags": _clean_str_list(meta_raw.get("forbidden_tags")),
+        },
+        "gemini_prompt_directives": str(raw.get("gemini_prompt_directives") or "").strip()[:2000],
+        "updated_at": datetime.now().isoformat(),
+    }
+
+
+STORY_HOST_ARCHETYPES = [
+    {"id": "lantern_traveler", "label": "Fenerli Gezgin (Karanlık Pelerin)", "default_env": "fireplace_library"},
+    {"id": "wise_storyteller", "label": "Bilge Masalcı (Sakallı Üstat)", "default_env": "fireplace_library"},
+    {"id": "arcane_librarian", "label": "Kütüphaneci / Gizemci (Cübbeli)", "default_env": "ancient_vault"},
+    {"id": "gothic_chronicler", "label": "Gotik Kronikçi (Şapkalı/Pelerinli)", "default_env": "cobblestone_alley"},
+    {"id": "modern_narrator", "label": "Modern Stüdyo Hikayecisi", "default_env": "stormy_lighthouse"},
+]
+
+STORY_STUDIO_ENVIRONMENTS = [
+    {"id": "fireplace_library", "label": "Şömineli Eski Kütüphane (Sunucu Stüdyosu)"},
+    {"id": "cobblestone_alley", "label": "Sisli Galata / Taş Sokak"},
+    {"id": "dark_forest", "label": "Ay Işıklı Karanlık Orman"},
+    {"id": "ancient_vault", "label": "Yeraltı Taş Mahzeni & Mumlar"},
+    {"id": "stormy_lighthouse", "label": "Fırtınalı Deniz Feneri"},
+]
+
+STORY_PRESENTATION_MODES = [
+    {"id": "dramatic_reenactment", "label": "Olay Canlandırma + Köşe PiP Sunucu (Önerilen)"},
+    {"id": "in_scene_guide", "label": "Sahne İçi Maskot Sunucu (@CourtRat Tarzı)"},
+    {"id": "host_bookends", "label": "Açılış / Geçiş / Kapanış Sunucu"},
+    {"id": "corner_pip", "label": "Köşe PiP (Sürekli Küçük Sunucu Çerçevesi)"},
+]
+
+STORY_MASCOT_SPECIES = [
+    {
+        "id": "lantern_cat",
+        "label": "Fenerli Kedi (Turuncu Kedi + Monokl)",
+        "default_name": "Fenerli Kedi",
+        "fur_hex": "#d98842",
+        "belly_hex": "#f7e3c4",
+        "cloak_hex": "#1c2a48",
+        "accent_hex": "#f59e0b",
+        "eyewear": "monocle",
+        "signature_prop": "lantern",
+    },
+    {
+        "id": "court_mouse",
+        "label": "Kraliyet Faresi (@CourtRat Tarzı)",
+        "default_name": "Kraliyet Faresi",
+        "fur_hex": "#a66e46",
+        "belly_hex": "#f5e6cf",
+        "cloak_hex": "#5e1a28",
+        "accent_hex": "#eab308",
+        "eyewear": "monocle",
+        "signature_prop": "pointer",
+    },
+    {
+        "id": "wise_owl",
+        "label": "Bilge Baykuş (Gözlüklü Üstat)",
+        "default_name": "Bilge Baykuş",
+        "fur_hex": "#6d5444",
+        "belly_hex": "#ede0cc",
+        "cloak_hex": "#283655",
+        "accent_hex": "#fbbf24",
+        "eyewear": "round",
+        "signature_prop": "book",
+    },
+    {
+        "id": "clever_fox",
+        "label": "Kurnaz Tilki (Kızıl Kürk + Fular)",
+        "default_name": "Kurnaz Tilki",
+        "fur_hex": "#d96528",
+        "belly_hex": "#fff3e0",
+        "cloak_hex": "#1f4a3d",
+        "accent_hex": "#f59e0b",
+        "eyewear": "none",
+        "signature_prop": "pointer",
+    },
+    {
+        "id": "mystic_crow",
+        "label": "Gizemci Karga (Şapkalı Kronikçi)",
+        "default_name": "Gizemci Karga",
+        "fur_hex": "#262b44",
+        "belly_hex": "#454e78",
+        "cloak_hex": "#2c1e4a",
+        "accent_hex": "#c084fc",
+        "eyewear": "monocle",
+        "signature_prop": "scroll",
+    },
+    {
+        "id": "pocket_dragon",
+        "label": "Masal Ejderhası (Zümrüt Kanatlı)",
+        "default_name": "Masal Ejderhası",
+        "fur_hex": "#2c8c6c",
+        "belly_hex": "#e8f5d8",
+        "cloak_hex": "#3b234a",
+        "accent_hex": "#fbbf24",
+        "eyewear": "none",
+        "signature_prop": "wand",
+    },
+    {
+        "id": "clockwork_bot",
+        "label": "Kurmalı Robot (Pirinç Kaşif)",
+        "default_name": "Kurmalı Kaşif",
+        "fur_hex": "#b88b3a",
+        "belly_hex": "#e6cf99",
+        "cloak_hex": "#1e293b",
+        "accent_hex": "#38bdf8",
+        "eyewear": "none",
+        "signature_prop": "magnifying_glass",
+    },
+    {
+        "id": "egghead_host",
+        "label": "Klasik Yumurta-Kafa Gezgin",
+        "default_name": "Yumurta Gezgin",
+        "fur_hex": "#ffffff",
+        "belly_hex": "#e6e1f4",
+        "cloak_hex": "#162038",
+        "accent_hex": "#f59e0b",
+        "eyewear": "none",
+        "signature_prop": "lantern",
+    },
+    {
+        "id": "wise_uncle",
+        "label": "Niyaz Dayı / Üstat (Gümüş Saç, Bıyık & Tespih)",
+        "default_name": "Niyaz Bağrıyanık",
+        "fur_hex": "#d9a984",
+        "belly_hex": "#f4ede1",
+        "cloak_hex": "#1c1b22",
+        "accent_hex": "#9b2226",
+        "eyewear": "vintage_tinted",
+        "signature_prop": "tespih",
+    },
+    {
+        "id": "custom_sprite",
+        "label": "Özel Yüklenen Maskot (.png / .webp)",
+        "default_name": "Özel Maskot",
+        "fur_hex": "#d98842",
+        "belly_hex": "#f7e3c4",
+        "cloak_hex": "#162038",
+        "accent_hex": "#f59e0b",
+        "eyewear": "none",
+        "signature_prop": "pointer",
+    },
+]
+
+STORY_NARRATION_STYLES = [
+    {"id": "staccato_hud_ab", "label": "Staccato & Canlı HUD (@maveratropi Stili — Önerilen)"},
+    {"id": "sen_deneyi", "label": "2. Tekil Şahıs & Geri Sayım (@merakettiler Stili)"},
+    {"id": "hibrit_viral", "label": "Hibrit Viral Masal (Kısa Cümle + Diyalog)"},
+    {"id": "classic_storybook", "label": "Klasik Edebi Masal"},
+]
+
+
+def pick_unique_story_mascot(existing_channels: list[dict] | None) -> dict:
+    """Picks an unused mascot preset for newly created story channels so every channel has its own host."""
+    selectable = [m for m in STORY_MASCOT_SPECIES if m["id"] != "custom_sprite"]
+    used_species: set[str] = set()
+    story_count = 0
+    for ch in existing_channels or []:
+        if str(ch.get("topic_category", "")).lower() == "story":
+            story_count += 1
+            sp = ((ch.get("story_profile") or {}).get("host") or {}).get("species")
+            if sp:
+                used_species.add(str(sp))
+    for item in selectable:
+        if item["id"] not in used_species:
+            return dict(item)
+    return dict(selectable[story_count % len(selectable)])
+
+
+DEFAULT_STORY_PROFILE = {
+    "visual_engine": "egghead_toon_story",  # "egghead_toon_story" | "blender_3d_code" | "hybrid_25d_blender" | "gemini_ai"
+    "presentation_mode": "host_bookends",
+    "audio_reactive_host": True,
+    "render_fps": 24,
+    "egghead_fps": 30,
+    "render_samples": 12,
+    "viral_tempo": 1.04,
+    "narration_style": "staccato_hud_ab",
+    "interactive_choice_ending": True,
+    "caption_style": "karaoke_phrase",
+    "character_style": "egghead_toon",
+    "ardy_motion": True,
+    "hollywood_arc": True,
+    "show_comic_badges": True,
+    "host": {
+        "name": "Fenerli Kedi",
+        "archetype": "lantern_traveler",
+        "species": "lantern_cat",
+        "persona_style": None,
+        "persona_prompt": None,
+        "studio_env": "fireplace_library",
+        "source_type": "archetype",  # "archetype" | "upload" | "gemini_bpy"
+        "fur_hex": "#d98842",
+        "belly_hex": "#f7e3c4",
+        "cloak_hex": "#1c2a48",
+        "accent_hex": "#f59e0b",
+        "eye_glow_hex": "#fbbf24",
+        "eyewear": "monocle",
+        "signature_prop": "lantern",
+        "custom_sprite_path": None,
+        "custom_asset_path": None,
+        "custom_bpy_code": None,
+        "blend_path": None,
+    },
+    "voice_cast": {
+        "narrator": "vc_1792868444",
+        "male_1": "vc_1792868444",
+        "male_2": "vc_story_cast_male_deep",
+        "female_1": "vc_story_cast_female_young",
+        "female_2": "vc_story_cast_female_warm",
+        "elder_mystery": "vc_story_cast_elder_bass",
+    },
+    "subtitle_speaker_colors": {
+        "narrator": "#fbbf24",
+        "male_1": "#38bdf8",
+        "male_2": "#34d399",
+        "female_1": "#f472b6",
+        "female_2": "#c084fc",
+        "elder_mystery": "#fb7185",
+    },
+}
+
+
+def _deep_merge_dict(base: dict, override: dict) -> dict:
+    out = json.loads(json.dumps(base))
+    if not isinstance(override, dict):
+        return out
+    for k, v in override.items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _deep_merge_dict(out[k], v)
+        elif v is not None:
+            out[k] = v
+    return out
+
 # ── Konu Kategorilerine Göre İdeal Kanal & Video Ayar Profilleri ──
 CATEGORY_PRESETS: dict[str, dict] = {
     "whatsapp_stories": {
@@ -583,6 +889,8 @@ class ChannelManager:
         instagram: bool | None = None,
         instagram_username: str = None,
         instagram_user_id: str = None,
+        youtube_handle: str | None = None,
+        youtube_url: str | None = None,
     ) -> dict:
         """Yeni kanal ekler. edit_options kanal-bazlı video edit override'ları içerir."""
         existing_channel = self.get_channel(channel_id) or {}
@@ -614,10 +922,35 @@ class ChannelManager:
             "instagram": bool(existing_channel.get("instagram", False) if instagram is None else instagram),
             "instagram_username": (instagram_username or "").strip().lstrip("@") or existing_channel.get("instagram_username", ""),
             "instagram_user_id": (instagram_user_id or "").strip() or existing_channel.get("instagram_user_id", ""),
+            "youtube_handle": (youtube_handle or "").strip() or existing_channel.get("youtube_handle", ""),
+            "youtube_url": (youtube_url or "").strip() or existing_channel.get("youtube_url", ""),
             "created_at": existing_channel.get("created_at") or datetime.now().isoformat(),
             "last_run": existing_channel.get("last_run"),
             "video_count": existing_channel.get("video_count", 0),
         }
+        if existing_channel.get("code_video_style"):
+            channel["code_video_style"] = existing_channel["code_video_style"]
+        if existing_channel.get("story_profile"):
+            channel["story_profile"] = _deep_merge_dict(DEFAULT_STORY_PROFILE, existing_channel.get("story_profile") or {})
+        elif str(topic_category).lower() == "story":
+            picked = pick_unique_story_mascot(
+                [c for c in self._data.get("channels", []) if c.get("channel_id") != channel_id]
+            )
+            channel["story_profile"] = _deep_merge_dict(
+                DEFAULT_STORY_PROFILE,
+                {
+                    "host": {
+                        "name": picked["default_name"],
+                        "species": picked["id"],
+                        "fur_hex": picked["fur_hex"],
+                        "belly_hex": picked["belly_hex"],
+                        "cloak_hex": picked["cloak_hex"],
+                        "accent_hex": picked["accent_hex"],
+                        "eyewear": picked["eyewear"],
+                        "signature_prop": picked["signature_prop"],
+                    }
+                },
+            )
         # Var mı kontrol et
         self._data["channels"] = [
             c for c in self._data["channels"] if c["channel_id"] != channel_id
@@ -640,6 +973,20 @@ class ChannelManager:
                 self._save()
             except Exception as e_fac:
                 print(f"[MANAGER] Narrator factory note: {e_fac}")
+
+        # Otomatik 3D Blender Karakter Kadrosunu Sentezle
+        try:
+            from stickman_engine.blender_character_forge import BlenderCharacterForge
+            forge = BlenderCharacterForge()
+            if forge.is_available():
+                cast_res = forge.forge_channel_cast(channel_id=channel_id, topic_category=topic_category)
+                channel["character_profile"] = {
+                    "style": "stylized_3d",
+                    "cast": cast_res.get("cast", {})
+                }
+                self._save()
+        except Exception as e_3d:
+            print(f"[MANAGER] 3D Character Forge note: {e_3d}")
 
         return channel
 
@@ -913,6 +1260,62 @@ class ChannelManager:
             self._data["groups"] = [g for g in self._data["groups"] if g.get("id") != group_id]
             self._save()
             print(f"[MANAGER] Kanal grubu silindi: {group_id}")
+
+    def get_story_profile(self, channel_id: str) -> dict:
+        """Kanalın 3D Anlatıcı + Çoklu Klon Ses Kadrosu standart profilini döner."""
+        ch = self.get_channel(channel_id) or {}
+        profile = _deep_merge_dict(DEFAULT_STORY_PROFILE, ch.get("story_profile") or {})
+        host_dir = _PROJ_ROOT / "assets" / "story_hosts" / channel_id
+        blend_file = host_dir / "host.blend"
+        preview_file = host_dir / "preview.png"
+        if not profile["host"].get("blend_path") and blend_file.exists():
+            profile["host"]["blend_path"] = str(blend_file)
+        profile["host_forged"] = preview_file.exists()
+        profile["preview_url"] = (
+            f"/api/channels/{channel_id}/story-host/preview?t={int(preview_file.stat().st_mtime)}"
+            if preview_file.exists()
+            else ""
+        )
+        return profile
+
+    def update_story_profile(self, channel_id: str, patch: dict) -> dict:
+        """Kanalın story_profile yapılandırmasını günceller ve config/channels.json'a kaydeder."""
+        ch = self.get_channel(channel_id)
+        if not ch:
+            raise ValueError(f"Kanal bulunamadı: {channel_id}")
+        merged = _deep_merge_dict(DEFAULT_STORY_PROFILE, ch.get("story_profile") or {})
+        if isinstance(patch, dict) and patch:
+            merged = _deep_merge_dict(merged, patch)
+        ch["story_profile"] = merged
+        self._save()
+        return self.get_story_profile(channel_id)
+
+    def get_code_video_style(self, channel_id: str) -> dict | None:
+        """Kanalın sohbetle belirlenmiş özel Kodla Video stil profilini döner."""
+        ch = self.get_channel(channel_id) or {}
+        style = ch.get("code_video_style")
+        return style if isinstance(style, dict) and style else None
+
+    def update_code_video_style(self, channel_id: str, style_data: dict) -> dict:
+        """Kanalın özel Kodla Video stil profilini doğrular ve config/channels.json'a kaydeder."""
+        ch = self.get_channel(channel_id)
+        if not ch:
+            raise ValueError(f"Kanal bulunamadı: {channel_id}")
+        normalized = normalize_code_video_style(style_data)
+        ch["code_video_style"] = normalized
+        self._save()
+        return normalized
+
+    def delete_code_video_style(self, channel_id: str) -> bool:
+        """Kanalın özel Kodla Video stil profilini kaldırır (varsayılana döndürür)."""
+        ch = self.get_channel(channel_id)
+        if not ch:
+            raise ValueError(f"Kanal bulunamadı: {channel_id}")
+        existed = "code_video_style" in ch
+        ch.pop("code_video_style", None)
+        if existed:
+            self._save()
+        return existed
 
     def summary(self) -> str:
         lines = ["=" * 60, "KANAL VE GRUP ÖZETİ", "=" * 60]

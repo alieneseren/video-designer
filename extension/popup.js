@@ -14,6 +14,7 @@ const apiUrlInput  = document.getElementById("apiUrl");
 const fetchBtn     = document.getElementById("fetchBtn");
 const videoList    = document.getElementById("videoList");
 const fillBtn      = document.getElementById("fillBtn");
+const seriesFillBtn = document.getElementById("seriesFillBtn");
 const archiveBtn   = document.getElementById("archiveBtn");
 const statusMsg    = document.getElementById("statusMsg");
 const metaPreview  = document.getElementById("metaPreview");
@@ -56,9 +57,10 @@ function matchChannelObj(detected, ch) {
 
   const nameNorm = normalizeChannelName(ch.name || "");
   const idNorm = normalizeChannelName(ch.channel_id || "");
+  const handleNorm = normalizeChannelName(ch.youtube_handle || "");
 
-  // 1. Direct exact match with name or channel_id
-  if (detNorm === nameNorm || detNorm === idNorm) return true;
+  // 1. Direct exact match with name, channel_id, or youtube_handle
+  if (detNorm === nameNorm || detNorm === idNorm || (handleNorm && detNorm === handleNorm)) return true;
 
   // 2. Base ID match (e.g. tr1_reddithikayeleri -> reddithikayeleri, ch_story_tr -> story, etc.)
   const detBase = detNorm.replace(/^@/, "").replace(/^(tr[0-9]*|ch|grp|es|en|de)/, "").replace(/(tr|en|de|es)$/, "").replace(/[sa]+$/, "");
@@ -77,6 +79,9 @@ function matchChannelObj(detected, ch) {
     return true;
   }
   if (idNorm.length >= 4 && (detNorm.includes(idNorm) || idNorm.includes(detNorm))) {
+    return true;
+  }
+  if (handleNorm.length >= 4 && (detNorm.includes(handleNorm) || handleNorm.includes(detNorm))) {
     return true;
   }
 
@@ -363,6 +368,10 @@ function renderVideoList(list, autoSelectedVideo = null) {
     const isIgActive = ch ? ch.instagram === true : false;
     const isTtActive = ch ? ch.tiktok === true : false;
 
+    const epBadge = v.episode_number
+      ? `<span class="tag-pill" style="background:rgba(245,158,11,0.16); color:#fbbf24; border:1px solid rgba(245,158,11,0.35);">📚 Bölüm ${v.episode_number}${v.total_episodes ? "/" + v.total_episodes : ""}</span>`
+      : "";
+
     return `
       <div class="video-item ${isSelected ? 'selected' : ''}" data-index="${i}" data-folder="${v.folder}">
         <div class="video-icon">${v.shorts_mode ? "📱" : "🎬"}</div>
@@ -370,6 +379,7 @@ function renderVideoList(list, autoSelectedVideo = null) {
           <div class="video-title">${escHtml(v.title || "(Başlık yok)")}</div>
           <div class="video-meta">${escHtml(v.folder)}</div>
           <div style="display: flex; gap: 4px; flex-wrap: wrap; margin-top: 6px;">
+            ${epBadge}
             <span class="tag-pill badge-created" style="background: rgba(255,255,255,0.06); color: #ccc; border: 1px solid rgba(255,255,255,0.1); font-size: 9px; padding: 1px 4px; border-radius: 3px;">
               📅 ${v.created_at ? v.created_at.substring(0, 16).replace('T', ' ') : 'Bilinmiyor'}
             </span>
@@ -465,8 +475,29 @@ function renderVideoList(list, autoSelectedVideo = null) {
   });
 }
 
+function updateSeriesButtonVisibility(video) {
+  if (!seriesFillBtn) return;
+  const grpKey = video && (video.parent_folder || video.series_folder);
+  if (!grpKey || currentPlatform !== "youtube") {
+    seriesFillBtn.style.display = "none";
+    return;
+  }
+  const siblings = videos.filter(v => !v.archived && !v.uploaded_youtube && (v.parent_folder === grpKey || v.series_folder === grpKey));
+  if (siblings.length > 1) {
+    seriesFillBtn.style.display = "flex";
+    seriesFillBtn.textContent = `📚 Tüm Seriyi Planla & Yükle (${siblings.length} Bölüm)`;
+  } else {
+    seriesFillBtn.style.display = "none";
+  }
+}
+
 function showMetaPreview(video) {
-  if (!video) { metaPreview.className = "metadata-preview"; return; }
+  if (!video) {
+    metaPreview.className = "metadata-preview";
+    updateSeriesButtonVisibility(null);
+    return;
+  }
+  updateSeriesButtonVisibility(video);
   const tags = (video.tags || []).slice(0, 8).map(t => `<span class="tag-pill">#${escHtml(t)}</span>`).join("");
   metaPreview.innerHTML = `
     <strong style="color:#e2e8f0">${escHtml(video.title || "(Başlık yok)")}</strong><br>
@@ -503,48 +534,43 @@ async function fillStudio() {
   const kidsOption = document.getElementById("kidsSelect").value === "true";
   const autoDate = document.getElementById("autoDateCheck").checked;
   const startDate = document.getElementById("startDateInput").value;
+  const visibilityMode = document.getElementById("visibilityModeSelect")?.value || "schedule";
+  const seriesSpacing = document.getElementById("seriesSpacingSelect")?.value || "slots";
 
-  const payload = {
-    title:       selectedVideo.title,
-    description: selectedVideo.description,
-    tags:        selectedVideo.tags,
-    folder:      selectedVideo.folder,
-    video_path:  selectedVideo.video_path,
-    plan_id:     selectedVideo.plan_id || "",
-    language:    selectedVideo.language || "en",
-    channel_id:  selectedVideo.channel_id || "",
-    timestamp:   Date.now(),
-    kidsOption:  kidsOption,
-    autoDate:    autoDate,
-    startDate:   startDate,
-  };
+  const makePayload = (v) => ({
+    title:          v.title,
+    description:    v.description,
+    tags:           v.tags,
+    folder:         v.folder,
+    parent_folder:  v.parent_folder || null,
+    series_folder:  v.series_folder || null,
+    series_title:   v.series_title || null,
+    episode_number: v.episode_number || null,
+    total_episodes: v.total_episodes || null,
+    thumbnail_url:  v.thumbnail_url || null,
+    thumbnail_path: v.thumbnail_path || null,
+    shorts_mode:    Boolean(v.shorts_mode),
+    video_path:     v.video_path,
+    plan_id:        v.plan_id || "",
+    language:       v.language || "en",
+    channel_id:     v.channel_id || "",
+    timestamp:      Date.now(),
+    kidsOption:     kidsOption,
+    autoDate:       autoDate,
+    startDate:      startDate,
+    _visibilityMode: visibilityMode,
+    _chanSettings:  { visibilityMode, seriesSpacing, autoThumbnail: true },
+  });
+
+  const payload = makePayload(selectedVideo);
 
   // Uzun videoya ait olan ve henüz yüklenmemiş alt Shorts videolarını bul
   const childShorts = videos.filter(v => 
     v.folder.startsWith(selectedVideo.folder + "/shorts_") && !v.uploaded_youtube
   );
-  
-  // Klasör adına göre sırala (shorts_1, shorts_2, shorts_3 şeklinde sırayla yüklenmesi için)
   childShorts.sort((a, b) => a.folder.localeCompare(b.folder));
-  
-  // Kuyruk oluştur: Önce asıl uzun video, ardından alt Shorts videoları
-  const queue = [
-    { ...payload },
-    ...childShorts.map(sv => ({
-      title:       sv.title,
-      description: sv.description,
-      tags:        sv.tags,
-      folder:      sv.folder,
-      video_path:  sv.video_path,
-      plan_id:     sv.plan_id || "",
-      language:    sv.language || "en",
-      channel_id:  sv.channel_id || "",
-      timestamp:   Date.now(),
-      kidsOption:  kidsOption,
-      autoDate:    autoDate,
-      startDate:   startDate,
-    }))
-  ];
+
+  const queue = [payload, ...childShorts.map(makePayload)];
 
   console.log("[YT-OTO] Yükleme sırası hazırlandı:", queue);
   await chrome.storage.local.set({ yt_upload_queue: queue });
@@ -596,10 +622,52 @@ async function archiveVideo() {
 
 fetchBtn.addEventListener("click", fetchVideos);
 fillBtn.addEventListener("click", fillStudio);
+if (seriesFillBtn) {
+  seriesFillBtn.addEventListener("click", async () => {
+    if (!selectedVideo) return;
+    const grpKey = selectedVideo.parent_folder || selectedVideo.series_folder;
+    if (!grpKey) return;
+    const epNum = (v) => {
+      if (typeof v.episode_number === "number") return v.episode_number;
+      const m = String(v.folder || "").match(/(?:bolum|part|shorts)_(\d+)/i);
+      return m ? parseInt(m[1], 10) : 9999;
+    };
+    const siblings = videos
+      .filter(v => !v.archived && !v.uploaded_youtube && (v.parent_folder === grpKey || v.series_folder === grpKey))
+      .sort((a, b) => epNum(a) - epNum(b));
+    if (siblings.length === 0) return;
+
+    const kidsOption = document.getElementById("kidsSelect").value === "true";
+    const autoDate = document.getElementById("autoDateCheck").checked;
+    const startDate = document.getElementById("startDateInput").value;
+    const visibilityMode = document.getElementById("visibilityModeSelect")?.value || "schedule";
+    const seriesSpacing = document.getElementById("seriesSpacingSelect")?.value || "slots";
+    const queue = siblings.map(v => ({
+      title: v.title, description: v.description, tags: v.tags, folder: v.folder,
+      parent_folder: v.parent_folder || null, series_folder: v.series_folder || null,
+      series_title: v.series_title || null, episode_number: v.episode_number || null,
+      total_episodes: v.total_episodes || null, thumbnail_url: v.thumbnail_url || null,
+      thumbnail_path: v.thumbnail_path || null, shorts_mode: Boolean(v.shorts_mode),
+      video_path: v.video_path, plan_id: v.plan_id || "", language: v.language || "tr",
+      channel_id: v.channel_id || "", timestamp: Date.now(), kidsOption, autoDate, startDate,
+      _visibilityMode: visibilityMode, _chanSettings: { visibilityMode, seriesSpacing, autoThumbnail: true },
+    }));
+
+    await chrome.storage.local.set({ yt_upload_queue: queue, yt_studio_pending: queue[0] });
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (tab && tab.url && tab.url.includes("studio.youtube.com")) {
+      chrome.tabs.sendMessage(tab.id, { type: "START_AUTO_UPLOAD", payload: queue[0] }).catch(() => {});
+      showStatus(`📚 ${queue.length} bölümlük seri Studio'ya gönderildi!`, "success");
+    } else {
+      await chrome.tabs.create({ url: "https://studio.youtube.com" });
+      showStatus(`📚 Studio açıldı — ${queue.length} bölümlük seri otomatik başlayacak.`, "success");
+    }
+  });
+}
 archiveBtn.addEventListener("click", archiveVideo);
 
 // API URL kaydet/yükle
-chrome.storage.local.get(["apiUrl", "kidsOption", "autoDate", "startDate"], (result) => {
+chrome.storage.local.get(["apiUrl", "kidsOption", "autoDate", "startDate", "visibilityMode", "seriesSpacing"], (result) => {
   if (result.apiUrl) apiUrlInput.value = result.apiUrl;
   chrome.runtime.sendMessage({ type: "ENABLE_INSTAGRAM_SCHEDULER", apiUrl: getApiUrl() });
   
@@ -607,8 +675,12 @@ chrome.storage.local.get(["apiUrl", "kidsOption", "autoDate", "startDate"], (res
   const autoDateCheck = document.getElementById("autoDateCheck");
   const startDateGroup = document.getElementById("startDateGroup");
   const startDateInput = document.getElementById("startDateInput");
+  const visibilitySelect = document.getElementById("visibilityModeSelect");
+  const spacingSelect = document.getElementById("seriesSpacingSelect");
   
   if (result.kidsOption !== undefined) kidsSelect.value = result.kidsOption;
+  if (visibilitySelect && result.visibilityMode) visibilitySelect.value = result.visibilityMode;
+  if (spacingSelect && result.seriesSpacing) spacingSelect.value = result.seriesSpacing;
   if (result.autoDate !== undefined) {
     autoDateCheck.checked = result.autoDate;
     startDateGroup.style.display = result.autoDate ? "none" : "flex";
@@ -628,6 +700,16 @@ chrome.storage.local.get(["apiUrl", "kidsOption", "autoDate", "startDate"], (res
   kidsSelect.addEventListener("change", () => {
     chrome.storage.local.set({ kidsOption: kidsSelect.value });
   });
+  if (visibilitySelect) {
+    visibilitySelect.addEventListener("change", () => {
+      chrome.storage.local.set({ visibilityMode: visibilitySelect.value });
+    });
+  }
+  if (spacingSelect) {
+    spacingSelect.addEventListener("change", () => {
+      chrome.storage.local.set({ seriesSpacing: spacingSelect.value });
+    });
+  }
   autoDateCheck.addEventListener("change", () => {
     const checked = autoDateCheck.checked;
     startDateGroup.style.display = checked ? "none" : "flex";

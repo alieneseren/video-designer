@@ -193,3 +193,11 @@ def start_retention_daemon(interval_hours: int = 12):
     _stop_event.clear()
     _daemon_thread = threading.Thread(target=_retention_worker_loop, args=(interval_hours,), daemon=True)
     _daemon_thread.start()
+
+
+def stop_retention_daemon():
+    """Arka plan saklama nöbetçisini anında ve güvenle durdurur."""
+    global _daemon_thread
+    _stop_event.set()
+    _daemon_thread = None
+

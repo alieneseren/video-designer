@@ -242,6 +242,8 @@ def generate_crayon_video(
 
         scenes_info.append({
             "idx": i,
+            "channel_id": chan_id,
+            "topic_category": cat,
             "chapter": sc.get("chapter", ""),
             "char": char_val,
             "active_character": char_val,
@@ -358,7 +360,31 @@ def generate_crayon_video(
             bgm_path = timeline_music_paths["lofi_storyteller"]
             music_transition_path = timeline_music_paths["reddit_official_bgm"]
         else:
+            bgm_credits_crayon = []
+            bgm_attr_crayon = ""
             bgm_path = Path(edit_options["bgm_path"]) if edit_options.get("bgm_path") else None
+            if not bgm_path or not bgm_path.is_file():
+                try:
+                    try:
+                        from dynamic_audio_provider import resolve_dynamic_bgm_package
+                    except ImportError:
+                        from src.dynamic_audio_provider import resolve_dynamic_bgm_package
+                    pkg_cr = resolve_dynamic_bgm_package(
+                        topic=str(script_data.get("topic") or title or ""),
+                        title=str(title or ""),
+                        category=cat or "crayon_combat",
+                        channel_id=str(channel_config.get("channel_id") or "crayon_default"),
+                        duration_sec=float(total_duration or 45.0),
+                        work_dir=work_dir,
+                        allow_cc_by=True,
+                        prefer_multi_mood=True,
+                    )
+                    if pkg_cr.get("path") and Path(pkg_cr["path"]).is_file():
+                        bgm_path = Path(pkg_cr["path"])
+                    bgm_credits_crayon = list(pkg_cr.get("credits") or [])
+                    bgm_attr_crayon = str(pkg_cr.get("attribution_text") or "")
+                except Exception:
+                    pass
             if not bgm_path or not bgm_path.is_file():
                 default_bgm = BASE_DIR / "assets" / "music" / "lofi_storyteller.mp3"
                 bgm_path = default_bgm if default_bgm.is_file() else None
@@ -477,11 +503,24 @@ def generate_crayon_video(
 
     (work_dir / "youtube_chapters.txt").write_text("\n".join(chapter_lines), encoding="utf-8")
 
+    desc_out = script_data.get("description", "")
+    if "bgm_credits_crayon" in locals() and bgm_credits_crayon:
+        try:
+            try:
+                from dynamic_audio_provider import append_attribution_to_description
+            except ImportError:
+                from src.dynamic_audio_provider import append_attribution_to_description
+            desc_out = append_attribution_to_description(desc_out, bgm_credits_crayon)
+        except Exception:
+            pass
+
     return {
         "video_path": str(final_output),
         "title": title,
-        "description": script_data.get("description", ""),
+        "description": desc_out,
         "tags": script_data.get("tags", []),
+        "bgm_credits": bgm_credits_crayon if "bgm_credits_crayon" in locals() else [],
+        "bgm_attribution": bgm_attr_crayon if "bgm_attr_crayon" in locals() else "",
         "duration": round(total_duration, 1),
         "file_size_mb": file_size_mb,
         "thumbnail_path": str(thumbnail_path),

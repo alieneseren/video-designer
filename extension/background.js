@@ -137,7 +137,30 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
     fetch(msg.url, fetchOptions)
       .then(async (res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        if (!res.ok) {
+          let detailText = "";
+          try {
+            const rawErr = await res.text();
+            if (rawErr) {
+              try {
+                const parsedErr = JSON.parse(rawErr);
+                if (Array.isArray(parsedErr?.detail)) {
+                  detailText = parsedErr.detail
+                    .slice(0, 3)
+                    .map((d) => `${Array.isArray(d.loc) ? d.loc.join(".") : "field"}: ${d.msg || JSON.stringify(d)}`)
+                    .join(" | ");
+                } else if (parsedErr?.detail) {
+                  detailText = String(parsedErr.detail);
+                } else {
+                  detailText = rawErr.slice(0, 240);
+                }
+              } catch (_) {
+                detailText = rawErr.slice(0, 240);
+              }
+            }
+          } catch (_) {}
+          throw new Error(detailText ? `HTTP ${res.status} (${detailText})` : `HTTP ${res.status}`);
+        }
         
         const contentType = res.headers.get("content-type") || "";
         if (contentType.includes("video/") || msg.asArrayBuffer) {

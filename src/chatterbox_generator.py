@@ -62,6 +62,8 @@ class ChatterboxAudioGenerator:
         scenes: list = None,
         character_name: str = None,
         require_audio_prompt: bool = False,
+        style: str = "default",
+        role: str = None,
     ) -> tuple[bool, list[dict]]:
         """
         Yerel Chatterbox modelini kullanarak ses üretir ve kaydeder.
@@ -95,7 +97,7 @@ class ChatterboxAudioGenerator:
             # Varsayılan Türkçe ses için projenin özgün hibrit referans sesi
             if not audio_prompt_path and lang_id == "tr":
                 for c in [
-                    os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "data", "voice_clones", "vc_ttsmaker_enes_hybrid", "voice.wav")),
+                    os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "data", "voice_clones", "vc_1792868444", "voice.wav")),
                     "/home/ubuntu/yt-render-server/assets/whatsapp/assets/voice_samples/hybrid_male.wav",
                     os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "config", "assets", "whatsapp", "assets", "voice_samples", "hybrid_male.wav")),
                     os.path.abspath(os.path.join(os.path.dirname(__file__), "assets", "whatsapp", "assets", "voice_samples", "hybrid_male.wav")),
@@ -108,56 +110,73 @@ class ChatterboxAudioGenerator:
             import numpy as np
             import re
             
-            # Duygu durumunu tahmin eden kelime analizi fonksiyonu
-            # Casper AI: Mikro-Duygu ve Prosodi Analizi (Kahkaha, Fısıltı, Nefes)
+            def _has_word(text_l: str, words: list[str]) -> bool:
+                for kw in words:
+                    if re.search(rf"(?<!\w){re.escape(kw)}(?!\w)", text_l):
+                        return True
+                return False
+
+            # Duygu durumunu tahmin eden tam kelime bazlı analiz fonksiyonu
             def analyze_emotion(seg_txt: str) -> str:
                 t_low = seg_txt.lower()
-                # Kahkaha / Neşe
-                laugh = ["haha", "ahah", "hehe", "hihi", "kıkır", "sjsj", "lol", "lmao", "😂", "🤣"]
-                # İç çekme / Nefes / Ünlem
+                laugh = ["haha", "ahah", "hehe", "hihi", "kıkır", "sjsj", "lol", "lmao"]
                 sigh = ["uff", "pff", "oof", "aman", "of", "ah", "eyvah", "vah", "yuh", "çüş", "yeter"]
-                # Fısıltı / Gizemli
-                whisper = ["şşş", "fısır", "sessizce", "gizlice", "psst", "çaktırma"]
-                # Heyecan / Coşku
-                excited = ["heyecan", "inanılmaz", "mükemmel", "harika", "süper", "şok", "büyük", "patlama", "hızlı",
-                           "incredible", "amazing", "exciting", "shocking", "explosion", "awesome", "unbelievable", "huge", "furious"]
-                # Dram / Gizem / Gerilim
-                dramatic = ["gizem", "karanlık", "tehlike", "korku", "ölüm", "sır", "dehşet", "derin", "tuzak",
-                            "mystery", "dark", "danger", "fear", "death", "secret", "horror", "deep", "hidden", "dramatic"]
-                # Hüzün / Melankoli
-                sad = ["üzgün", "yalnız", "kayıp", "sessiz", "son", "hoşçakal", "ağla", "hüzün",
-                       "sad", "lonely", "lost", "silent", "final", "goodbye", "cry", "grief", "melancholy"]
-                # Mutluluk / Pozitiflik
-                happy = ["mutlu", "gül", "neşeli", "keyif", "sevinç", "başarı", "zafer",
-                         "happy", "smile", "joy", "success", "victory", "celebrate", "glad"]
-                
-                for kw in laugh:
-                    if kw in t_low: return "laugh"
-                for kw in sigh:
-                    if kw in t_low: return "sigh"
-                for kw in whisper:
-                    if kw in t_low: return "whisper"
-                for kw in excited:
-                    if kw in t_low: return "excited"
-                for kw in dramatic:
-                    if kw in t_low: return "dramatic"
-                for kw in sad:
-                    if kw in t_low: return "sad"
-                for kw in happy:
-                    if kw in t_low: return "happy"
+                whisper = ["şşş", "fısır", "fısıldadı", "sessizce", "gizlice", "psst", "çaktırma"]
+                excited = [
+                    "heyecan", "inanılmaz", "mükemmel", "harika", "süper", "şok", "büyük", "patlama", "hızlı", "onaylandı",
+                    "incredible", "amazing", "exciting", "shocking", "explosion", "awesome", "unbelievable", "huge", "furious",
+                ]
+                dramatic = [
+                    "gizem", "karanlık", "tehlike", "korku", "ölüm", "sır", "dehşet", "derin", "tuzak", "fırtına",
+                    "donup", "kurudu", "uyarı", "kayıtlarda", "kural", "geri sayım", "yasak", "imkansız", "kaybedecek", "şartı",
+                    "mystery", "dark", "danger", "fear", "death", "secret", "horror", "deep", "hidden", "dramatic",
+                ]
+                sad = [
+                    "üzgün", "yalnız", "kayıp", "sessiz", "hoşçakal", "ağla", "hüzün",
+                    "sad", "lonely", "lost", "silent", "goodbye", "cry", "grief", "melancholy",
+                ]
+                happy = [
+                    "mutlu", "neşeli", "keyif", "sevinç", "başarı", "zafer",
+                    "happy", "smile", "joy", "success", "victory", "celebrate", "glad",
+                ]
+
+                if _has_word(t_low, laugh):
+                    return "laugh"
+                if _has_word(t_low, sigh):
+                    return "sigh"
+                if _has_word(t_low, whisper):
+                    return "whisper"
+                if _has_word(t_low, excited):
+                    return "excited"
+                if _has_word(t_low, dramatic):
+                    return "dramatic"
+                if _has_word(t_low, sad):
+                    return "sad"
+                if _has_word(t_low, happy):
+                    return "happy"
+                if seg_txt.strip().endswith(("?", "?!")):
+                    return "excited"
                 return "neutral"
 
-            # Duygu durumuna göre ultra-stabil sentez parametreleri
-            # Sıcaklık ve exaggeration difüzyon modellerinde kekelemeye yol açmamalıdır.
-            def get_emotion_params(emo: str) -> tuple[float, float, float, float]:
+            def get_emotion_params(emo: str, synth_style: str = "default", synth_role: str = None) -> tuple[float, float, float, float]:
                 e = emo.lower().strip()
+                st = (synth_style or "default").lower().strip()
+                rl = (synth_role or "").lower().strip()
+
+                if st == "storytelling":
+                    if e in ("sad", "whisper", "sigh"):
+                        return 0.48, 0.58, 0.48, 1.24
+                    if rl in ("male_1", "male_2", "female_1", "female_2", "elder_mystery") or e in ("excited", "happy", "laugh"):
+                        return 0.65, 0.72, 0.40, 1.22
+                    return 0.58, 0.68, 0.42, 1.22
+
                 # Döndürülen: (exaggeration, temperature, cfg_weight, repetition_penalty)
                 if e == "laugh":
-                    return 0.42, 0.49, 0.74, 1.34  # Coşkulu kahkaha tonlaması
+                    return 0.42, 0.49, 0.74, 1.34
                 elif e == "sigh":
-                    return 0.32, 0.38, 0.70, 1.30  # Nefesli iç çekme tonlaması
+                    return 0.32, 0.38, 0.70, 1.30
                 elif e == "whisper":
-                    return 0.22, 0.30, 0.84, 1.38  # Yumuşak fısıltı ve yüksek berraklık
+                    return 0.22, 0.30, 0.84, 1.38
                 elif e == "excited":
                     return 0.38, 0.48, 0.72, 1.35
                 elif e in ("dramatic", "mysterious", "shocked"):
@@ -166,7 +185,6 @@ class ChatterboxAudioGenerator:
                     return 0.32, 0.42, 0.68, 1.30
                 elif e == "happy":
                     return 0.36, 0.46, 0.72, 1.32
-                # neutral / varsayılan
                 return 0.34, 0.44, 0.70, 1.30
 
             def clean_tts_text(raw: str) -> str:
@@ -279,11 +297,14 @@ class ChatterboxAudioGenerator:
                         
                 return [c.strip() for c in chunks if c.strip()]
 
+            is_story_style = (style or "").lower().strip() == "storytelling"
+            chunk_word_limit = 14 if is_story_style else 13
+
             segments = []
             if scenes:
                 for s_idx, s in enumerate(scenes):
                     narr_text = s.get("narration", "")
-                    chunks = split_into_tts_chunks(narr_text, max_words=13)
+                    chunks = split_into_tts_chunks(narr_text, max_words=chunk_word_limit)
                     emo = s.get("emotion", "").strip()
                     for c in chunks:
                         segments.append({
@@ -293,7 +314,7 @@ class ChatterboxAudioGenerator:
                         })
             
             if not segments:
-                chunks = split_into_tts_chunks(text.strip(), max_words=13)
+                chunks = split_into_tts_chunks(text.strip(), max_words=chunk_word_limit)
                 for c in chunks:
                     segments.append({
                         "text": c,
@@ -323,7 +344,7 @@ class ChatterboxAudioGenerator:
                 if not emotion_tag:
                     emotion_tag = analyze_emotion(seg_text)
                     
-                exg, tmp, cfg, rep_pen = get_emotion_params(emotion_tag)
+                exg, tmp, cfg, rep_pen = get_emotion_params(emotion_tag, synth_style=style, synth_role=role)
                 
                 print(f"[CHATTERBOX] Segment {idx+1}/{len(segments)} (Sahne {scene_idx}) sentezleniyor: '{seg_text[:35]}...' | Duygu: {emotion_tag} (Exg: {exg}, Tmp: {tmp}, CFG: {cfg}, RepPen: {rep_pen})")
                 
@@ -395,28 +416,44 @@ class ChatterboxAudioGenerator:
                     except Exception as ret_err:
                         print(f"[CHATTERBOX] Düzeltme yeniden deneme hatası: {ret_err}")
 
+                # Yumuşak cosine micro-fade (15ms giriş / 25ms çıkış) ile sert dijtal kesmeleri önle
+                fade_in_n = int(model.sr * 0.015)
+                fade_out_n = int(model.sr * 0.025)
+                if len(wav_np) > fade_in_n + fade_out_n:
+                    wav_np = wav_np.astype(np.float32, copy=True)
+                    in_curve = 0.5 * (1.0 - np.cos(np.linspace(0.0, np.pi, fade_in_n, dtype=np.float32)))
+                    out_curve = 0.5 * (1.0 + np.cos(np.linspace(0.0, np.pi, fade_out_n, dtype=np.float32)))
+                    wav_np[:fade_in_n] *= in_curve
+                    wav_np[-fade_out_n:] *= out_curve
+
                 # Casper AI: Mikro-Duygu ve Noktalamaya Göre Inter-Speech Pause Ölçeklendirme
                 is_last_in_total = (idx == len(segments) - 1)
                 is_last_in_scene = is_last_in_total or (idx < len(segments) - 1 and segments[idx + 1].get("scene_idx") != scene_idx)
-                base_pause = 0.40 if is_last_in_total else (0.12 if is_last_in_scene else 0.06)
+                if is_story_style:
+                    base_pause = 0.42 if is_last_in_total else (0.36 if is_last_in_scene else 0.24)
+                else:
+                    base_pause = 0.40 if is_last_in_total else (0.12 if is_last_in_scene else 0.06)
 
                 seg_raw = seg_text.strip()
+                seg_wc = len(seg_raw.split())
                 if is_last_in_total:
-                    pause_duration = 0.40
-                elif emotion_tag == "sigh" or any(w in seg_raw.lower() for w in ["uff", "aman", "of", "oof", "pff"]):
-                    pause_duration = max(base_pause, 0.22)  # Nefes / iç çekme boşluğu
-                elif emotion_tag == "laugh" or any(w in seg_raw.lower() for w in ["haha", "hehe", "sjsj", "lol"]):
-                    pause_duration = max(base_pause, 0.18)  # Kahkaha sonrası duraksama
+                    pause_duration = 0.42 if is_story_style else 0.40
+                elif emotion_tag == "sigh" or _has_word(seg_raw.lower(), ["uff", "aman", "of", "oof", "pff"]):
+                    pause_duration = max(base_pause, 0.30 if is_story_style else 0.22)
+                elif emotion_tag == "laugh" or _has_word(seg_raw.lower(), ["haha", "hehe", "sjsj", "lol"]):
+                    pause_duration = max(base_pause, 0.24 if is_story_style else 0.18)
                 elif seg_raw.endswith("?") or seg_raw.endswith("?!"):
-                    pause_duration = max(base_pause, 0.18)  # Soru ve merak duraklaması
+                    pause_duration = max(base_pause, 0.46 if is_story_style else 0.18)
                 elif seg_raw.endswith("!"):
-                    pause_duration = max(base_pause, 0.16)  # Ünlem vurgusu
-                elif seg_raw.endswith("..."):
-                    pause_duration = max(base_pause, 0.25)  # Dramatik duraksama
+                    pause_duration = max(base_pause, 0.44 if is_story_style else 0.16)
+                elif seg_raw.endswith("...") or seg_raw.endswith("…"):
+                    pause_duration = max(base_pause, 0.42 if is_story_style else 0.25)
+                elif is_story_style and seg_wc <= 5 and seg_raw.endswith("."):
+                    pause_duration = max(base_pause, 0.42)
                 elif seg_raw.endswith(",") or seg_raw.endswith(";"):
-                    pause_duration = max(base_pause, 0.10)  # Yan cümle nefes payı
+                    pause_duration = max(base_pause, 0.20 if is_story_style else 0.10)
                 else:
-                    pause_duration = base_pause
+                    pause_duration = max(base_pause, 0.34) if is_story_style and seg_raw.endswith(".") else base_pause
                 
                 # Her segmentin süresi duraklamayı da içermelidir; böylece video ve altyazı süresi
                 # ses dosyası uzunluğuyla tamı tamına eşleşir ve son cümle asla kesilmez!

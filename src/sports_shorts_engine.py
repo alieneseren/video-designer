@@ -67,7 +67,7 @@ except ImportError:
             fallback_engine = None
             asset_fetcher = None
 
-PIXABAY_API_KEY = os.environ.get("PIXABAY_API_KEY", "57648418-49ecb0060f2db281a386d04cf")
+PIXABAY_API_KEY = os.environ.get("PIXABAY_API_KEY", "")
 FFMPEG = shutil.which("ffmpeg") or "ffmpeg"
 WIKIMEDIA_USER_AGENT = "ShortStudioVideoWorker/2.0 (mailto:alienees@gmail.com)"
 BROWSER_USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
@@ -1462,19 +1462,44 @@ def render_sports_shorts_job(job_data: dict, work_dir: Path, workspace_dir: Opti
     # 5. Dinamik Altyazı Kartları (Referans Video Estetiği: Altın Çerçeveli Glassmorphism Kart)
     sub_concat_file = generate_basketball_subtitles_overlay(script, total_dur, scratch_dir, W=W, H=H, work_dir=work_dir)
 
-    # 6. Hip-hop Arka Plan Müziği ve Final Miks
+    # 6. Dinamik Hip-Hop/Spor Arka Plan Müziği (Openverse CC0/CC-BY + anti-repeat) ve Final Miks
     base_assets = Path(__file__).resolve().parent.parent / "assets"
-    bgm_candidates = [
-        base_assets / "music" / "underworld.mp3",
-        base_assets / "music" / "borderless.mp3",
-        Path("/home/ubuntu/yt-remote-worker/assets/music/underworld.mp3"),
-        Path("/Users/alienes/yt-oto-video/files/assets/music/underworld.mp3")
-    ]
     bgm_path = None
-    for b_cand in bgm_candidates:
-        if b_cand.exists():
-            bgm_path = b_cand
-            break
+    bgm_credits = []
+    bgm_attr = ""
+    try:
+        try:
+            from dynamic_audio_provider import resolve_dynamic_bgm_package
+        except ImportError:
+            from src.dynamic_audio_provider import resolve_dynamic_bgm_package
+        pkg = resolve_dynamic_bgm_package(
+            topic=str(script.get("narration") or script.get("title") or ""),
+            title=str(script.get("title") or ""),
+            category="basketball_analysis",
+            channel_id=channel_id,
+            duration_sec=float(total_dur or 45.0),
+            work_dir=scratch_dir,
+            allow_cc_by=True,
+            prefer_multi_mood=True,
+        )
+        if pkg.get("path") and Path(pkg["path"]).exists():
+            bgm_path = Path(pkg["path"])
+        bgm_credits = list(pkg.get("credits") or [])
+        bgm_attr = str(pkg.get("attribution_text") or "")
+    except Exception as dyn_err:
+        print(f"[SportsEngine] Dinamik BGM uyarısı, yerel fallback: {dyn_err}")
+
+    if not bgm_path:
+        bgm_candidates = [
+            base_assets / "music" / "underworld.mp3",
+            base_assets / "music" / "borderless.mp3",
+            Path("/home/ubuntu/yt-remote-worker/assets/music/underworld.mp3"),
+            Path("/Users/alienes/yt-oto-video/files/assets/music/underworld.mp3"),
+        ]
+        for b_cand in bgm_candidates:
+            if b_cand.exists():
+                bgm_path = b_cand
+                break
 
     final_video = work_dir / "final_video.mp4"
     fadeout_start = max(0.0, total_dur - 0.50)
@@ -1518,9 +1543,30 @@ def render_sports_shorts_job(job_data: dict, work_dir: Path, workspace_dir: Opti
     print("[SportsEngine] 🔥 Final spor master video derleniyor...")
     subprocess.run(cmd_final, check=True)
     
-    # final.mp4 kopyası
+    # final.mp4 kopyası + BGM atıf kaydı
     final_sym = work_dir / "final.mp4"
     shutil.copy2(str(final_video), str(final_sym))
+    if bgm_credits or bgm_attr:
+        try:
+            try:
+                from dynamic_audio_provider import append_attribution_to_description
+            except ImportError:
+                from src.dynamic_audio_provider import append_attribution_to_description
+            for mf_name in ("video_info.json", "metadata.json", "meta.json"):
+                mf = work_dir / mf_name
+                m_data = {}
+                if mf.exists():
+                    try:
+                        m_data = json.loads(mf.read_text(encoding="utf-8"))
+                    except Exception:
+                        m_data = {}
+                cur_desc = m_data.get("description") or script.get("description") or ""
+                m_data["description"] = append_attribution_to_description(cur_desc, bgm_credits)
+                m_data["bgm_credits"] = bgm_credits
+                m_data["bgm_attribution"] = bgm_attr
+                mf.write_text(json.dumps(m_data, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:
+            pass
     
     size_mb = final_video.stat().st_size / (1024 * 1024)
     print(f"[SportsEngine] 🎉 MASTER VIDEO BAŞARIYLA ÜRETİLDİ: {final_video} ({size_mb:.2f} MB)")

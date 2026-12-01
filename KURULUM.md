@@ -63,9 +63,31 @@ cd ..
 ./start.sh
 ```
 
+## 4. Klasörden Stickman Video
+
+Dashboard'da **Klasörden Stickman Video** sayfasını açın; proje klasörünü seçip inceleyin, hedef kanalı ve konuşmacı klonlarını belirleyin. Proje klasöründeki `metadata.json` başlık, açıklama ve etiketleri forma aktarır; üretim öncesinde düzenleyebilirsiniz. Render çıktısı `output/<kanal_id>/yuklenecek/<proje>_<zaman>/` altında `final.mp4`, `metadata.json` ve `youtube_metadata.txt` olarak kaydedilir. Dashboard/eklenti video başlığı, açıklaması ve etiketleri için `metadata.json` dosyasını okur.
+
+Üretilecek proje en az şu yapıda olmalıdır:
+
+```text
+proje/
+├── package.json
+├── metadata.json             # Başlık, açıklama, tags (önerilir)
+├── public/
+│   ├── images/               # TSX bileşenlerinde kullanılan görseller
+│   └── sfx/                  # Timeline'da belirtilen isteğe bağlı efektler
+└── src/
+    ├── index.ts
+    ├── Root.tsx              # Sabit id'li Remotion Composition
+    ├── timeline.json         # scenes: id, speaker, text, audioFile
+    └── ...                   # Sahne/bileşen TSX dosyaları
+```
+
+`timeline.json` içindeki `audioFile` yolu klon sesle yeniden oluşturulur; konuşmacı adları her yerde aynı yazılmalı ve tüm sahnelerde `text` bulunmalıdır. `sfxFile` ve bileşenlerde kullanılan diğer statik medya dosyaları `public/` içinde, göreli yollarla ve dosya adları birebir eşleşecek şekilde sağlanmalıdır. Eksik `sfxFile` isteğe bağlı kabul edilir: tarama uyarı verir ve render sırasında o efekt atlanır. Kaynak klasörün dosyaları değiştirilmez.
+
 ---
 
-## 4. AI Provider Ayarları
+## 5. AI Provider Ayarları
 
 ### A) LM Studio (Önerilen — Ücretsiz, Yerel)
 

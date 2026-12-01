@@ -184,6 +184,8 @@ def get_track_by_id(track_id: str) -> dict | None:
             return t
     return None
 
+
+
 def get_attribution_free_tracks() -> list[dict]:
     """Tüm atıf gerektirmeyen (YouTube Audio Library No-Attribution) müzikleri listeler."""
     return [
@@ -207,6 +209,8 @@ def download_track(track_id: str, target_dir: Path) -> Path | None:
         track = get_track_by_id("lofi_storyteller")
         if not track:
             return None
+
+
 
     target_dir = Path(target_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -233,9 +237,8 @@ def download_track(track_id: str, target_dir: Path) -> Path | None:
                 print(f"[AUDIO-LIBRARY] Yerel önbellek bulundu: {cand}")
                 return cand
         
-    yt_dlp_bin = project_root / ".venv" / "bin" / "yt-dlp"
-    if not yt_dlp_bin.exists():
-        yt_dlp_bin = "yt-dlp" # Fallback to global
+    from core.yt_dlp_runner import YtDlpRunner
+    runner = YtDlpRunner()
         
     # İndirme kaynakları: önce doğrudan resmi Audio Library URL'si, sonra arama
     direct_url = track.get("url", "")
@@ -246,23 +249,9 @@ def download_track(track_id: str, target_dir: Path) -> Path | None:
         if not source:
             continue
         print(f"[AUDIO-LIBRARY] İndiriliyor: {track['title']} ({source}) -> {out_file}")
-        cmd = [
-            str(yt_dlp_bin),
-            source,
-            "-x",
-            "--audio-format", "mp3",
-            "--audio-quality", "0",
-            "-o", str(target_dir / f"{track_id}.%(ext)s"),
-            "--no-playlist"
-        ]
-        
-        try:
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
-            if res.returncode == 0 and out_file.exists() and out_file.stat().st_size > 10240:
-                print(f"[AUDIO-LIBRARY] İndirme başarılı: {out_file}")
-                return out_file
-        except Exception as e:
-            print(f"[AUDIO-LIBRARY] İndirme deneme hatası ({source}): {e}")
+        if runner.download_audio(source, out_file, audio_format="mp3", audio_quality="0", timeout=90, min_bytes=10240):
+            print(f"[AUDIO-LIBRARY] İndirme başarılı: {out_file}")
+            return out_file
 
     # Son çare: audio_cache veya assets/music içinde herhangi bir mp3 ara
     for d in candidate_dirs:
@@ -273,6 +262,8 @@ def download_track(track_id: str, target_dir: Path) -> Path | None:
                     return any_mp3
         
     return None
+
+
 
 
 def parse_time_seconds(time_val) -> float:
@@ -310,6 +301,8 @@ def build_timeline_bgm_track(
     """
     if not bgm_timeline or not isinstance(bgm_timeline, list) or total_duration <= 1.0:
         return None
+
+
 
     work_dir = Path(work_dir)
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -367,6 +360,8 @@ def build_timeline_bgm_track(
     if not segment_wavs:
         return None
 
+
+
     # Check if we covered up to total_duration
     if current_time < total_duration - 0.5 and segment_wavs:
         remaining = total_duration - current_time
@@ -414,4 +409,63 @@ def build_timeline_bgm_track(
         print(f"[AUDIO-LIBRARY] bgm_timeline concat failed: {e}")
 
     return None
+
+
+def resolve_dynamic_bgm(
+    topic: str = "",
+    title: str = "",
+    category: str = "story",
+    channel_id: str = "default",
+    duration_sec: float = 30.0,
+    work_dir: Path | None = None,
+    preferred_track: str | None = None,
+    allow_cc_by: bool = True,
+) -> dict:
+    """
+    Central entry point for dynamic BGM across all video engines:
+    - If `preferred_track` explicitly names a static track (e.g. 'underworld', 'borderless'),
+      returns that track with zero attribution required.
+    - If `preferred_track` is None / '' / 'auto' / 'dynamic', delegates to `dynamic_audio_provider`
+      (Openverse commercial-safe CC0/PDM/CC-BY + anti-repeat + multi-mood crossfade + auto-credits).
+    """
+    pref = (preferred_track or "").strip()
+    if pref.lower() in ("none", "off", "yok", "false", "0"):
+        return {
+            "path": None,
+            "track_id": "",
+            "track_title": "",
+            "source": "off",
+            "credits": [],
+            "attribution_text": "",
+            "multi_mood": False,
+        }
+
+    if pref and pref.lower() not in ("auto", "dynamic", "otomatik"):
+        proj_root = Path(__file__).resolve().parent.parent
+        dl = download_track(pref, proj_root / "assets" / "music")
+        return {
+            "path": dl,
+            "track_id": pref,
+            "track_title": pref.replace("_", " ").title(),
+            "source": "explicit_static",
+            "credits": [],
+            "attribution_text": "",
+            "multi_mood": False,
+        }
+
+    try:
+        from src.dynamic_audio_provider import resolve_dynamic_bgm_package
+    except ImportError:
+        from dynamic_audio_provider import resolve_dynamic_bgm_package
+
+    return resolve_dynamic_bgm_package(
+        topic=topic,
+        title=title,
+        category=category,
+        channel_id=channel_id,
+        duration_sec=duration_sec,
+        work_dir=work_dir,
+        allow_cc_by=allow_cc_by,
+        prefer_multi_mood=True,
+    )
 

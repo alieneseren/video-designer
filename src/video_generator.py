@@ -246,155 +246,7 @@ def estimate_subtitle_segments(
 # NASA görsel kaynağı
 # ──────────────────────────────────────────
 
-class NASAImageFetcher:
-    BASE_URL = "https://images-api.nasa.gov"
-    APOD_URL = "https://api.nasa.gov/planetary/apod"
-
-    def __init__(self, api_key: str = "DEMO_KEY"):
-        self.api_key = api_key
-
-    def is_nasa_owned(self, item: dict) -> bool:
-        data_list = item.get("data", [])
-        if not data_list:
-            return False
-        data = data_list[0]
-        
-        center = data.get("center", "").upper()
-        secondary_creator = data.get("secondary_creator", "").upper()
-        photographer = data.get("photographer", "").upper()
-        description = data.get("description", "").upper()
-        title = data.get("title", "").upper()
-        
-        # 1. Kaynağı NASA dışı olan ajans/şirketlerin (ESA, JAXA, SpaceX) elenmesi
-        exclude_identifiers = {
-            "ESA", "EUROPEAN SPACE AGENCY", "JAXA", "JAPAN AEROSPACE", "SPACEX", "JAPANESE AEROSPACE"
-        }
-        for ex_ident in exclude_identifiers:
-            if (ex_ident in center or 
-                ex_ident in secondary_creator or 
-                ex_ident in photographer or 
-                ex_ident in description or 
-                ex_ident in title):
-                print(f"[NASA Check] Medya elendi: {title} ({ex_ident} kaynaklı)")
-                return False
-                
-        # 2. Ofis, idari bina, logo, jenerik veya alakasız kurumsal görsellerin elenmesi
-        office_keywords = {
-            "BUILDING", "OFFICE", "HEADQUARTERS", "HQ", "CONFERENCE", 
-            "CLASSROOM", "FACILITY", "EXTERIOR", "AUDITORIUM", 
-            "MUSEUM", "EXHIBIT", "PRESS BRIEFING", "BRIEFING", 
-            "RIBBON CUTTING", "CEREMONY", "ADMINISTRATION", "ADMINISTRATIVE",
-            "HALLWAY", "LOBBY", "PORTRAIT", "EMPLOYEE", "STAFF",
-            "SHAKING HANDS", "GROUP PHOTO", "AWARDS", "AWARD", "PRESS CONFERENCE",
-            "LOGO", "BUMPER", "IDENT", "MEATBALL", "WORM LOGO", "TITLE CARD", "CREDITS", "NASA LOGO"
-        }
-        for off_key in office_keywords:
-            if (off_key in title or 
-                off_key in description or 
-                any(off_key in str(kw).upper() for kw in data.get("keywords", []))):
-                print(f"[NASA Check] Medya elendi: {title} ({off_key} konulu kurumsal/ofis görseli)")
-                return False
-
-        # 3. NASA sahipliği doğrulaması
-        # Resmi NASA görsel veritabanında arandığı için, dışlama listesinde değilse varsayılan olarak kabul edilir.
-        return True
-
-    def search_images(self, query: str, count: int = 5) -> list[str]:
-        try:
-            r = requests.get(
-                f"{self.BASE_URL}/search",
-                params={"q": query, "media_type": "image"},
-                timeout=10,
-            )
-            items = r.json().get("collection", {}).get("items", [])
-            urls = []
-            for item in items:
-                if self.is_nasa_owned(item):
-                    links = item.get("links", [])
-                    if links:
-                        urls.append(links[0]["href"])
-                        if len(urls) >= count:
-                            break
-            return urls
-        except Exception as e:
-            print(f"[NASA] Arama hatası: {e}")
-            return []
-
-    def search_videos(self, query: str, count: int = 3) -> list[str]:
-        """NASA API'sinden video araması yapar ve video dosya linklerini (genellikle mp4) döner."""
-        try:
-            r = requests.get(
-                f"{self.BASE_URL}/search",
-                params={"q": query, "media_type": "video"},
-                timeout=10,
-            )
-            items = r.json().get("collection", {}).get("items", [])
-            video_urls = []
-            for item in items:
-                if not self.is_nasa_owned(item):
-                    continue
-                # Video varlıklarının dosya linkleri listesini (collection.json) çek
-                href = item.get("href")
-                if href:
-                    res_files = requests.get(href, timeout=5)
-                    files_list = res_files.json()
-                    # MP4 formatındaki en yüksek kaliteli dosyaları seç
-                    mp4_links = [f for f in files_list if isinstance(f, str) and (
-                        f.endswith("orig.mp4") or f.endswith("~large.mp4") or f.endswith("~medium.mp4") or f.endswith(".mp4")
-                    )]
-                    if mp4_links:
-                        # Tercihen sıkıştırılmış web formatları (medium, large, mobile) seçilir.
-                        # orig.mp4 çok büyük boyutlu (gigabaytlarca) olabildiği için en son tercih edilir.
-                        chosen = None
-                        for suffix in ["~medium.mp4", "~large.mp4", "~mobile.mp4"]:
-                            match = [link for link in mp4_links if link.endswith(suffix)]
-                            if match:
-                                chosen = match[0]
-                                break
-                        if not chosen:
-                            chosen = mp4_links[0]
-                        video_urls.append(chosen)
-                        if len(video_urls) >= count:
-                            break
-            return video_urls
-        except Exception as e:
-            print(f"[NASA Video] Arama hatası: {e}")
-            return []
-
-    def get_apod(self) -> dict:
-        try:
-            r = requests.get(
-                self.APOD_URL,
-                params={"api_key": self.api_key},
-                timeout=10,
-            )
-            data = r.json()
-            explanation = data.get("explanation", "").upper()
-            copyright_info = data.get("copyright", "").upper()
-            title = data.get("title", "").upper()
-            
-            exclude_identifiers = {
-                "ESA", "EUROPEAN SPACE AGENCY", "JAXA", "JAPAN AEROSPACE", "SPACEX", "JAPANESE AEROSPACE"
-            }
-            for ex_ident in exclude_identifiers:
-                if ex_ident in explanation or ex_ident in copyright_info or ex_ident in title:
-                    print(f"[NASA APOD] Kaynak NASA dışı ({ex_ident}) olduğu için APOD elendi.")
-                    return {}
-            return data
-        except Exception as e:
-            print(f"[NASA APOD] Hata: {e}")
-            return {}
-
-    def download_image(self, url: str, dest: str) -> bool:
-        try:
-            r = requests.get(url, timeout=15, stream=True)
-            with open(dest, "wb") as f:
-                for chunk in r.iter_content(8192):
-                    f.write(chunk)
-            return True
-        except Exception as e:
-            print(f"[NASA] İndirme hatası: {e}")
-            return False
+from core.nasa_client import NASAClient as NASAImageFetcher
 
 
 # ──────────────────────────────────────────
@@ -906,26 +758,11 @@ class VideoGenerator:
         print(f"[LIVEATC] YouTube üzerinden '{topic}' telsiz sesleri aranıyor...")
         query = f"ytsearch1:LiveATC {topic} ATC Audio"
         
-        project_root = Path(__file__).resolve().parent.parent
-        yt_dlp_bin = project_root / ".venv" / "bin" / "yt-dlp"
-        if not yt_dlp_bin.exists():
-            yt_dlp_bin = "yt-dlp"
-            
-        cmd = [
-            str(yt_dlp_bin),
-            query,
-            "-x",
-            "--audio-format", "mp3",
-            "--audio-quality", "5",
-            "-o", str(work_dir / "liveatc_chat.%(ext)s")
-        ]
-        try:
-            res = subprocess.run(cmd, capture_output=True, timeout=90)
-            if res.returncode == 0 and out_file.exists():
-                print(f"[LIVEATC] Gerçek incident telsiz konuşması başarıyla indirildi (YouTube): {out_file}")
-                return str(out_file)
-        except Exception as e:
-            print(f"[LIVEATC] Hata: {e}")
+        from core.yt_dlp_runner import YtDlpRunner
+        runner = YtDlpRunner()
+        if runner.download_audio(query, out_file, audio_format="mp3", audio_quality="5", timeout=90):
+            print(f"[LIVEATC] Gerçek incident telsiz konuşması başarıyla indirildi (YouTube): {out_file}")
+            return str(out_file)
         return None
 
     @staticmethod
@@ -1012,14 +849,17 @@ class VideoGenerator:
 
         return segments
 
-    def _resolve_reddit_bgm(self, is_reddit: bool, script: dict, edit_options: dict, narration: str, title: str, work_dir: Optional[Path] = None, duration: float = 0.0) -> Optional[str]:
+    def _resolve_reddit_bgm(self, is_reddit: bool, script: dict, edit_options: dict, narration: str, title: str, work_dir: Optional[Path] = None, duration: float = 0.0, category: str = "story", channel_id: str = "default") -> Optional[str]:
         """
-        Arka plan müziği çözümler:
+        Arka plan müziği çözümler (tüm kategoriler için dinamik Openverse + anti-repeat + oto atıf):
         1. script içinde bgm_timeline varsa build_timeline_bgm_track ile telifsiz müzikleri birleştirir.
         2. Kullanıcı tarafından ayarlanmış geçerli bir yol varsa onu kullanır.
-        3. Reddit hikayesi ise resmi müziği seçer.
-        4. Diğer kategoriler için uygun parçayı audio_library'den seçer.
+        3. Dynamic Audio Provider (Openverse CC0/PDM/CC-BY + kanal tekrar kalkanı + çok-fazlı crossfade).
+        4. Reddit/yerel fallback.
         """
+        self._last_bgm_credits = []
+        self._last_bgm_attribution = ""
+
         # 1. bgm_timeline kontrolü
         if isinstance(script, dict) and script.get("bgm_timeline") and work_dir and duration > 1.0:
             try:
@@ -1042,11 +882,38 @@ class VideoGenerator:
 
         # Kullanıcı tarafından ayarlanmış geçerli bir yol varsa onu kullan
         user_bgm = edit_options.get("bgm_path")
-        if user_bgm and str(user_bgm).lower() not in ("none", "false", "") and os.path.exists(user_bgm):
+        if str(user_bgm or "").lower() in ("off", "none", "false"):
+            return None
+        if user_bgm and os.path.exists(user_bgm):
             return user_bgm
 
+        # 2. Sistem geneli dinamik BGM (Openverse CC0/PDM/CC-BY + otomatik atıf + anti-repeat)
+        try:
+            try:
+                from dynamic_audio_provider import resolve_dynamic_bgm_package
+            except ImportError:
+                from src.dynamic_audio_provider import resolve_dynamic_bgm_package
+            eff_cat = "reddit_stories" if is_reddit else (category or "story")
+            pkg = resolve_dynamic_bgm_package(
+                topic=narration[:500] if narration else "",
+                title=title or "",
+                category=eff_cat,
+                channel_id=channel_id or "default",
+                duration_sec=float(duration or 35.0),
+                work_dir=Path(work_dir) if work_dir else None,
+                allow_cc_by=True,
+                prefer_multi_mood=True,
+            )
+            self._last_bgm_credits = list(pkg.get("credits") or [])
+            self._last_bgm_attribution = str(pkg.get("attribution_text") or "")
+            if pkg.get("path") and Path(pkg["path"]).exists():
+                print(f"[DYNAMIC-BGM] Seçilen parça ({pkg.get('source')}): {pkg.get('track_title')}")
+                return str(pkg["path"])
+        except Exception as dyn_err:
+            print(f"[DYNAMIC-BGM] Dinamik BGM uyarısı, yerel havuza geçiliyor: {dyn_err}")
+
         if not is_reddit:
-            return user_bgm if (user_bgm and os.path.exists(user_bgm)) else None
+            return None
 
         # Reddit hikayeleri için resmi fon müziği: Huma-Huma - From Russia With Love
         project_root = Path(__file__).resolve().parent.parent
@@ -2317,7 +2184,17 @@ class VideoGenerator:
         except (ValueError, TypeError):
             resolved_bgm_vol = 0.35 if is_reddit else 0.20
 
-        resolved_bgm_path = self._resolve_reddit_bgm(is_reddit, script, edit_options, narration, title, work_dir=work_dir, duration=real_duration)
+        resolved_bgm_path = self._resolve_reddit_bgm(
+            is_reddit,
+            script,
+            edit_options,
+            narration,
+            title,
+            work_dir=work_dir,
+            duration=real_duration,
+            category=topic_category,
+            channel_id=channel_id,
+        )
         if resolved_bgm_path and "bgm_timeline_mixed" in str(resolved_bgm_path):
             resolved_bgm_vol = 1.0
 
@@ -2508,12 +2385,25 @@ class VideoGenerator:
         except Exception as vc_hook_err:
             print(f"[RVC] Klon ses giydirme uyarısı (orijinal ses korundu): {vc_hook_err}")
 
-        # 7) Metadata
+        # 7) Metadata (otomatik CC-BY müzik atıfı ekle)
+        bgm_credits = list(getattr(self, "_last_bgm_credits", []) or [])
+        bgm_attr = str(getattr(self, "_last_bgm_attribution", "") or "")
+        if bgm_credits:
+            try:
+                try:
+                    from dynamic_audio_provider import append_attribution_to_description
+                except ImportError:
+                    from src.dynamic_audio_provider import append_attribution_to_description
+                desc = append_attribution_to_description(desc, bgm_credits)
+            except Exception:
+                pass
 
         meta_extra = {
             "title": title,
             "description": desc,
             "tags": tags,
+            "bgm_credits": bgm_credits,
+            "bgm_attribution": bgm_attr,
             "channel_id": channel_id,
             "shorts_mode": shorts_mode,
             "transition": transition,

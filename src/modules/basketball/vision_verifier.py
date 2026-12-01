@@ -87,15 +87,9 @@ def select_positive_anchors(query: str, target_subject: Optional[str] = None) ->
     if any(k in q_lower for k in ["referee", "review", "monitor"]):
         anchors.append("NBA basketball referee reviewing replay monitor on scorer table")
 
-    detected_subject = target_subject
-    if not detected_subject:
-        if "harden" in q_lower:
-            detected_subject = "james_harden"
-        elif "fisher" in q_lower:
-            detected_subject = "derek_fisher"
-
-    if detected_subject:
-        clean_subj = detected_subject.replace("_", " ").title()
+    if target_subject:
+        clean_subj = target_subject.replace("_", " ").title()
+        anchors.append(f"{clean_subj} playing in official NBA arena game broadcast")
         anchors.append(f"{clean_subj} professional NBA basketball game action on hardwood court")
         anchors.append(f"{clean_subj} basketball action in NBA game")
         anchors.append(f"{clean_subj} portrait smiling proudly after winning basketball game")
@@ -207,15 +201,10 @@ class BasketballVisionVerifier:
         if any(k in q_lower for k in SCIENCE_KEYWORDS) or any(k in q_lower for k in BROLL_GENERIC_KEYWORDS):
             return True, "", 0.0, 0.0
 
-        if "harden" in target_subject.lower():
-            athlete_name = "James Harden #13"
-        elif "fisher" in target_subject.lower():
-            athlete_name = "Derek Fisher #2"
-        else:
-            athlete_name = target_subject.replace("_", " ").title()
+        athlete_name = target_subject.replace("_", " ").title()
 
-        pos_prompt = f"{athlete_name} actively handling basketball dribbling driving or shooting in NBA game"
-        offball_prompt = f"wide basketball arena view without {athlete_name} or off-ball role players standing on court"
+        pos_prompt = f"{athlete_name} playing in official NBA arena game broadcast"
+        offball_prompt = f"different NBA player without {athlete_name}"
 
         inputs = self.processor(text=[pos_prompt, offball_prompt], images=pil_img, return_tensors="pt", padding=True).to(self.device)
         with torch.no_grad():
@@ -314,11 +303,30 @@ class BasketballVisionVerifier:
             return result
 
         # 4. CLIP Sıfır-Atış Sınıflandırma ve Negatif Domain Kilidi (Gate 2)
+        is_science_clip = any(k in concrete_visual_query.lower() for k in SCIENCE_KEYWORDS) or any(
+            k in str(media_path).lower() for k in ["brain", "synapse", "neural", "optic", "telemetry", "sensor", "mocap", "science", "laboratory", "biomechanic"]
+        )
+
+        athlete_full_name = target_subject.replace("_", " ").title() if target_subject else "NBA Basketball Player"
+        pos_subject_prompt = f"{athlete_full_name} playing in official NBA arena game broadcast"
+        mandatory_neg_prompts = [
+            f"different NBA player without {athlete_full_name}",
+            "PlayStation video game box cover disc",
+            "video game HUD gameplay",
+            "amateur gym with brick wall",
+            "outdoor streetball court"
+        ]
+
         active_neg_labels = list(NEGATIVE_DOMAIN_LABELS)
-        if target_subject and "harden" in target_subject.lower():
-            active_neg_labels.append("San Antonio Spurs Lakers 2004 basketball game")
+        if not is_science_clip:
+            for neg_lbl in mandatory_neg_prompts:
+                if neg_lbl not in active_neg_labels:
+                    active_neg_labels.append(neg_lbl)
 
         pos_anchors = select_positive_anchors(concrete_visual_query, target_subject=target_subject)
+        if not is_science_clip and pos_subject_prompt not in pos_anchors:
+            pos_anchors.insert(0, pos_subject_prompt)
+
         prompts = pos_anchors + active_neg_labels + [concrete_visual_query]
 
         inputs = self.processor(
@@ -348,6 +356,27 @@ class BasketballVisionVerifier:
             neg_sims = {label: float(sims[num_anchors + i].item()) for i, label in enumerate(active_neg_labels)}
             max_neg_label = max(neg_sims, key=neg_sims.get)
             max_neg_sim = neg_sims[max_neg_label]
+
+            # Requirement 2: Mandatory Subject & Anti-Game / Anti-Amateur Gate
+            if not is_science_clip:
+                pos_subj_score = float(sims[pos_anchors.index(pos_subject_prompt)].item()) if pos_subject_prompt in pos_anchors else effective_pos_score
+                diff_player_prompt = f"different NBA player without {athlete_full_name}"
+                for m_neg in mandatory_neg_prompts:
+                    m_score = neg_sims.get(m_neg, 0.0)
+                    if m_neg == diff_player_prompt:
+                        # Rol oyuncusu / farklı sporcu kontrolü: Pozitif hedef sporcu skorunu aşarsa anında elenir
+                        if m_score >= pos_subj_score:
+                            result["passed"] = False
+                            result["reasons"].append(
+                                f"🚨 [Mandatory Subject Gate @ {ts}s] Negative '{m_neg}' score ({m_score:.3f}) >= positive subject score ({pos_subj_score:.3f})"
+                            )
+                    else:
+                        # Video oyunu / amatör salon / sokak sahası mutlak tavanı: >= 0.22 veya pozitif skoru aşarsa anında elenir
+                        if m_score >= 0.22 or m_score >= pos_subj_score:
+                            result["passed"] = False
+                            result["reasons"].append(
+                                f"🚨 [Anti-Game & Anti-Amateur Gate @ {ts}s] Negative '{m_neg}' score ({m_score:.3f}) >= 0.22 or >= positive subject score ({pos_subj_score:.3f})"
+                            )
 
             # Orta kare metriklerini ana sonuca yaz
             if idx == mid_idx:

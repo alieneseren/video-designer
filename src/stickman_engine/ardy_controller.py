@@ -315,6 +315,59 @@ class ArdyMotionController:
                 pose[SMPL_22_JOINTS["left_wrist"]][2] -= step_l * 0.25
                 pose[SMPL_22_JOINTS["right_wrist"]][2] -= step_r * 0.25
 
+            elif m_id == "pilot_turbulence":
+                # High-G Cockpit Turbulence: Gripping stick, rapid vibrations, head buffeting
+                turb = math.sin(f * 2.8) * 0.035
+                g_roll = math.sin(t * math.pi * 3.0) * 0.08
+                pose[SMPL_22_JOINTS["spine3"]][0] += g_roll
+                pose[SMPL_22_JOINTS["spine3"]][1] -= 0.05 + abs(turb)
+                pose[SMPL_22_JOINTS["head"]][0] += g_roll * 1.5 + turb * 1.2
+                pose[SMPL_22_JOINTS["head"]][1] += turb * 0.8
+                # Both hands firmly forward gripping flight stick
+                pose[SMPL_22_JOINTS["left_elbow"]] = [-0.18 + g_roll, 1.20, 0.25]
+                pose[SMPL_22_JOINTS["right_elbow"]] = [0.18 + g_roll, 1.20, 0.25]
+                pose[SMPL_22_JOINTS["left_wrist"]] = [-0.08 + g_roll + turb, 1.05, 0.38]
+                pose[SMPL_22_JOINTS["right_wrist"]] = [0.08 + g_roll + turb, 1.05, 0.38]
+
+            elif m_id == "scientist_eureka":
+                # Excited blackboard pointing & waving arms
+                wave = math.sin(t * math.pi * 5.0) * 0.15
+                jump = abs(math.sin(t * math.pi * 3.0)) * 0.06
+                pose[SMPL_22_JOINTS["pelvis"]][1] += jump
+                pose[SMPL_22_JOINTS["spine3"]][1] += jump
+                pose[SMPL_22_JOINTS["head"]][1] += jump
+                # Right arm points high at chalkboard equation
+                pose[SMPL_22_JOINTS["right_elbow"]] = [0.28, 1.55, 0.15]
+                pose[SMPL_22_JOINTS["right_wrist"]] = [0.36 + wave * 0.5, 1.78, 0.28]
+                # Left hand animatedly gesticulating
+                pose[SMPL_22_JOINTS["left_elbow"]] = [-0.26, 1.35, 0.20]
+                pose[SMPL_22_JOINTS["left_wrist"]] = [-0.32, 1.45 + wave, 0.32]
+
+            elif m_id == "engineer_computing":
+                # Rapid typing / inspecting blueprint
+                type_l = math.sin(f * 4.5) * 0.04
+                type_r = math.cos(f * 4.5) * 0.04
+                pose[SMPL_22_JOINTS["spine3"]][2] += 0.08  # Leaning over blueprint
+                pose[SMPL_22_JOINTS["head"]][1] -= 0.06
+                pose[SMPL_22_JOINTS["head"]][2] += 0.12
+                # Hands forward over calculator / blueprint desk
+                pose[SMPL_22_JOINTS["left_elbow"]] = [-0.22, 1.25, 0.22]
+                pose[SMPL_22_JOINTS["right_elbow"]] = [0.22, 1.25, 0.22]
+                pose[SMPL_22_JOINTS["left_wrist"]] = [-0.15, 1.08 + type_l, 0.36]
+                pose[SMPL_22_JOINTS["right_wrist"]] = [0.15, 1.08 + type_r, 0.36]
+
+            elif m_id == "philosopher_thinker":
+                # Stroking beard, gazing into cosmos
+                gaze = math.sin(t * math.pi * 1.5) * 0.05
+                pose[SMPL_22_JOINTS["head"]][1] += 0.04 + gaze
+                pose[SMPL_22_JOINTS["head"]][2] -= 0.06  # Looking up
+                # Right hand tucked near chin/beard
+                pose[SMPL_22_JOINTS["right_elbow"]] = [0.18, 1.35, 0.16]
+                pose[SMPL_22_JOINTS["right_wrist"]] = [0.04, 1.62, 0.18]
+                # Left hand resting behind back
+                pose[SMPL_22_JOINTS["left_elbow"]] = [-0.24, 1.15, -0.10]
+                pose[SMPL_22_JOINTS["left_wrist"]] = [-0.10, 1.05, -0.15]
+
             else:
                 # Default subtle breathing idle
                 breath = math.sin(f * 0.15) * 0.015
