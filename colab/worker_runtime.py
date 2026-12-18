@@ -644,8 +644,9 @@ def execute_blender_job(
         enc = subprocess.run(
             [
                 "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_txt),
-                "-vsync", "vfr", "-r", str(spec["fps"]),
-                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", str(mp4_target),
+                "-r", str(spec["fps"]),
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18",
+                "-movflags", "+faststart", str(mp4_target),
             ],
             capture_output=True,
             text=True,
