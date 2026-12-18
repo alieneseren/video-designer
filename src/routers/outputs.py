@@ -192,10 +192,16 @@ def _parse_video_folder(
 
     desc = meta_parsed.get("description", "")
     tags = meta_parsed.get("tags", [])
-    if not desc or not tags or is_bogus_fallback(desc, tags, ch_lang, ch_cat):
-        clean_desc, clean_tags = get_localized_metadata(meta_parsed.get("title", ""), ch_lang, ch_cat)
-        meta_parsed["description"] = clean_desc
-        meta_parsed["tags"] = clean_tags
+    need_desc = (not desc) or is_bogus_fallback(desc, [], ch_lang, ch_cat)
+    need_tags = (not tags) or is_bogus_fallback("", tags, ch_lang, ch_cat)
+    if need_desc or need_tags:
+        clean_desc, clean_tags = get_localized_metadata(
+            meta_parsed.get("title", ""), ch_lang, ch_cat, channel_config=channel_config
+        )
+        if need_desc:
+            meta_parsed["description"] = clean_desc
+        if need_tags:
+            meta_parsed["tags"] = clean_tags
     
     try:
         rel_folder = folder.relative_to(out_path)
@@ -255,6 +261,8 @@ def _parse_video_folder(
         "language": meta_parsed["language"],
         "channel_id": channel_id,
         "channel_name": channel_map.get(channel_id, channel_id),
+        "category": ch_cat,
+        "topic_category": ch_cat,
         "youtube_handle": (channel_config.get("youtube_handle") or "") if channel_config else "",
         "parent_folder": parent_folder_name or "",
         "series_folder": series_folder,
@@ -525,10 +533,16 @@ def list_output_videos():
         meta_parsed["language"] = ch_lang
         desc = meta_parsed.get("description", "")
         tags = meta_parsed.get("tags", [])
-        if not desc or not tags or is_bogus_fallback(desc, tags, ch_lang, ch_cat):
-            clean_desc, clean_tags = get_localized_metadata(meta_parsed.get("title", ""), ch_lang, ch_cat)
-            meta_parsed["description"] = clean_desc
-            meta_parsed["tags"] = clean_tags
+        need_desc = (not desc) or is_bogus_fallback(desc, [], ch_lang, ch_cat)
+        need_tags = (not tags) or is_bogus_fallback("", tags, ch_lang, ch_cat)
+        if need_desc or need_tags:
+            clean_desc, clean_tags = get_localized_metadata(
+                meta_parsed.get("title", ""), ch_lang, ch_cat, channel_config=ch_cfg
+            )
+            if need_desc:
+                meta_parsed["description"] = clean_desc
+            if need_tags:
+                meta_parsed["tags"] = clean_tags
 
         videos.append({
             "folder": folder_name,
@@ -542,6 +556,8 @@ def list_output_videos():
             "language": meta_parsed.get("language", "en"),
             "channel_id": channel_id_guess,
             "channel_name": channel_map.get(channel_id_guess, channel_id_guess),
+            "category": ch_cat,
+            "topic_category": ch_cat,
             "shorts_mode": extra.get("shorts_mode", False) or ("shorts_" in folder_name),
             "transition": extra.get("transition", "fade"),
             "resolution": extra.get("resolution", ""),
@@ -1342,7 +1358,7 @@ def reproduce_kontrol_video(payload: KontrolReproducePayload, background_tasks: 
             from remote_runner import RemoteRunner
             runner = RemoteRunner()
             if not runner.is_reachable():
-                raise HTTPException(status_code=503, detail="Oracle Cloud sunucusuna (132.226.187.103) SSH üzerinden ulaşılamadı.")
+                raise HTTPException(status_code=503, detail="Oracle Cloud VPS sunucusuna SSH üzerinden ulaşılamadı.")
 
             target_job_id = None
             try:

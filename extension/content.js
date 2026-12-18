@@ -1031,10 +1031,30 @@ async function addTags(tags) {
 }
 
 // ── Yerelleştirilmiş Açıklama ve Etiket Üretici (Spamsiz, Niş & Doğal SEO Odaklı) ──
-function getLocalizedMetadataFallback(title, language, category) {
+function getLocalizedMetadataFallback(title, language, category, channelName) {
   const lang = String(language || "tr").toLowerCase().trim();
   const cat = String(category || "reddit_stories").toLowerCase().trim();
   const cleanTitle = String(title || "Shorts").trim();
+  const cleanChannel = String(channelName || "").trim();
+
+  const extractTitleKeywords = (txt, maxCount = 4) => {
+    const stopWords = new Set([
+      "ve", "ile", "bir", "bu", "şu", "için", "gibi", "daha", "çok", "ama", "fakat",
+      "ya", "da", "bölüm", "bolum", "part", "shorts", "film", "uzun", "video",
+      "the", "and", "for", "with", "from", "into"
+    ]);
+    const tokens = String(txt || "").match(/[\p{L}\p{N}]{3,}/gu) || [];
+    const seen = new Set();
+    const out = [];
+    for (const tok of tokens) {
+      const low = tok.toLowerCase();
+      if (stopWords.has(low) || seen.has(low)) continue;
+      seen.add(low);
+      out.push(tok);
+      if (out.length >= maxCount) break;
+    }
+    return out;
+  };
 
   let desc = "";
   let tags = [];
@@ -1070,37 +1090,153 @@ function getLocalizedMetadataFallback(title, language, category) {
       desc = `${cleanTitle}\n\nGülmekten kırıp geçiren özgün WhatsApp sohbetleri ve eğlenceli diyaloglar! Bu durumu yaşayan arkadaşına göndermeyi unutma 😂👇\n\nAbone olmayı ve bildirim ziline basmayı unutmayın! 🔔\n\n#WhatsApp #Diyalog #Seslendirme #Dublaj #Komedi #Mizah #Eğlence`;
       tags = ["konuşma", "diyalog", "seslendirme", "türkçe dublaj", "whatsapp", "komik", "mizah", "mesaj hikayeleri", "eğlenceli sohbet"];
     }
-  } else {
+  } else if (cat === "story" || cat === "stories" || cat === "hikaye" || cat === "masal" || cat === "short_story") {
+    const baseChannelTags = cleanChannel ? [cleanChannel] : [];
     if (lang === "en") {
-      desc = `${cleanTitle}\n\nDetailed breakdown and authentic documentary insights on this topic. Don't forget to like, subscribe, and turn on notifications for more deep-dive investigations! 🔔\n\n#Documentary #Education #Investigation #DeepDive`;
-      tags = ["Documentary", "Education", "Investigation", "DeepDive", "Knowledge"];
-    } else if (lang === "de") {
-      desc = `${cleanTitle}\n\nDetaillierte Dokumentation und faszinierende Einblicke in dieses Thema. Abonniere den Kanal und aktiviere die Glocke für weitere Videos! 🔔\n\n#Dokumentation #Bildung #Wissen #Recherche`;
-      tags = ["Dokumentation", "Bildung", "Wissen", "Recherche", "Hintergrund"];
-    } else if (lang === "es") {
-      desc = `${cleanTitle}\n\nAnálisis detallado e investigación profunda sobre este tema fascinante. ¡Suscríbete y activa las notificaciones para más contenido documental! 🔔\n\n#Documental #Educación #Investigación #Historia`;
-      tags = ["Documental", "Educación", "Investigación", "Historia", "Conocimiento"];
+      desc = `${cleanTitle}\n\nAn unforgettable real-life inspired story filled with emotion and unexpected turns. Subscribe and turn on notifications for new episodes! 🔔\n\n#TrueStory #AnimatedStory #ShortStory #Storytime #LifeStories`;
+      tags = [...baseChannelTags, "True Story", "Animated Story", "Short Story", "Storytime", "Life Stories"];
     } else {
-      desc = `${cleanTitle}\n\nBu konunun tüm detayları, arka planı ve derinlemesine incelemesi bu videoda! Daha fazla eğitici ve sürükleyici içerik için abone olmayı ve bildirimleri açmayı unutmayın! 🔔\n\n#Belgesel #İnceleme #Eğitim #Bilgi`;
-      tags = ["Belgesel", "İnceleme", "Eğitim", "Bilgi", "DetaylıAnaliz"];
+      desc = `${cleanTitle}\n\nYaşanmış duygulardan ve gerçek hayat kesitlerinden ilham alan bu hikâyenin devamını kaçırmamak için abone olmayı unutmayın! 🔔\n\n#GerçekHikaye #SesliHikaye #HayatHikayeleri #Hikaye #AnimasyonHikaye`;
+      tags = [...baseChannelTags, "Gerçek Hikaye", "Sesli Hikaye", "Hayat Hikayeleri", "Kısa Hikaye", "Animasyon Hikaye", "Türkçe Hikaye"];
+    }
+  } else if (cat === "comedy" || cat === "komedi" || cat === "humor" || cat === "mizah" || cat === "sketch") {
+    if (lang === "en") {
+      desc = `${cleanTitle}\n\nHilarious animated comedy and relatable sketches! Subscribe for daily laughs! 😂🔔\n\n#Comedy #FunnyAnimation #Humor #SketchComedy`;
+      tags = ["Comedy", "Funny Animation", "Humor", "Sketch Comedy", "Animated Comedy"];
+    } else {
+      desc = `${cleanTitle}\n\nEğlenceli animasyon skeçler ve kahkaha dolu anlar! Abone olmayı unutmayın! 😂🔔\n\n#Komedi #Mizah #Eğlence #AnimasyonKomedi`;
+      tags = ["Komedi", "Mizah", "Eğlence", "Animasyon Komedi", "Komik Hikaye"];
+    }
+  } else if (cat === "gaming" || cat === "game" || cat === "games" || cat === "oyun" || cat === "gta") {
+    if (lang === "en") {
+      desc = `${cleanTitle}\n\nEpic gaming moments and highlights! Subscribe and hit the bell for more gameplay! 🎮🔔\n\n#Gaming #Gameplay #VideoGames #GamingMoments`;
+      tags = ["Gaming", "Gameplay", "GTA", "Gaming Moments", "Video Games"];
+    } else {
+      desc = `${cleanTitle}\n\nEfsane oyun anları ve eğlenceli sahneler! Abone olmayı unutmayın! 🎮🔔\n\n#Oyun #Gaming #OyunAnları #OyunHikayeleri`;
+      tags = ["Oyun", "Gaming", "Oyun Anları", "Oyun Hikayeleri"];
+    }
+  } else if (cat === "space" || cat === "uzay" || cat === "astronomy" || cat === "cosmos") {
+    if (lang === "en") {
+      desc = `${cleanTitle}\n\nExplore the wonders of space, astronomy, and the cosmos. Subscribe for more cosmic discoveries! 🚀🔔\n\n#Space #Astronomy #Universe #Cosmos #Science`;
+      tags = ["Space", "Astronomy", "Universe", "Cosmos", "Astrophysics"];
+    } else {
+      desc = `${cleanTitle}\n\nUzayın derinlikleri, astronomi ve evrenin sırları! Abone olmayı unutmayın! 🚀🔔\n\n#Uzay #Astronomi #Evren #Bilim #Kozmos`;
+      tags = ["Uzay", "Astronomi", "Evren", "Bilim", "Kozmos"];
+    }
+  } else if (cat === "aviation" || cat === "blackbox") {
+    if (lang === "en") {
+      desc = `${cleanTitle}\n\nReal cockpit voice recorder (CVR) audio and ATC radio transcripts analyzing critical aviation incidents. 🔔\n\n#Aviation #ATC #AirCrash #CockpitAudio #FlightSafety #BlackBox`;
+      tags = ["Aviation", "ATC", "Pilot", "Cockpit", "EmergencyLanding", "FlightSafety", "BlackBox"];
+    } else {
+      desc = `${cleanTitle}\n\nGerçek kokpit kayıtları ve kule telsiz görüşmeleri ile havacılık olayları incelemesi. 🔔\n\n#Havacılık #Uçak #Pilot #ATC #KaraKutu #UçuşGüvenliği`;
+      tags = ["Havacılık", "Uçak", "Pilot", "Kokpit", "ATC", "KaraKutu", "UçuşGüvenliği"];
+    }
+  } else if (cat === "music" || cat === "muzik" || cat === "connectome" || cat === "sinek_beyni") {
+    if (lang === "en") {
+      desc = `${cleanTitle}\n\nHarmonic neo-classical piano and orchestral music synthesized from biological synapse firings. 🔔\n\n#Music #BioAI #Neuroscience #Piano #Ambient #Classical`;
+      tags = ["Music", "Piano", "BioAI", "Neuroscience", "Ambient", "Classical"];
+    } else {
+      desc = `${cleanTitle}\n\nArmonik neo-klasik piyano ve senfoni müziği. Beğenmeyi ve abone olmayı unutmayın! 🔔\n\n#Müzik #YapayZeka #Nörobilim #Piyano #KlasikMüzik`;
+      tags = ["Müzik", "Piyano", "YapayZeka", "Nörobilim", "KlasikMüzik"];
+    }
+  } else if (cat === "crayon_combat" || cat === "military" || cat === "military_tech") {
+    desc = lang === "en"
+      ? `${cleanTitle}\n\nSatirical military tech breakdown and tactical blueprint schematics. 🔔\n\n#Military #FighterJet #Defense #Aviation #Documentary`
+      : `${cleanTitle}\n\nAskeri donanımlar ve savunma bütçelerinin perde arkası! 🔔\n\n#Askeri #SavaşUçağı #SavunmaSanayii #Mühendislik`;
+    tags = lang === "en"
+      ? ["Military", "FighterJet", "DefenseTech", "Aviation", "CrayonCombat", "Engineering"]
+      : ["Askeri", "SavaşUçağı", "SavunmaSanayii", "Mühendislik", "Havacılık"];
+  } else if (cat === "tech_finance_essay" || cat === "crayon_capital") {
+    desc = lang === "en"
+      ? `${cleanTitle}\n\nForensic financial breakdowns, tech bubble exposes, and corporate autopsies. 🔔\n\n#Finance #Tech #Economy #VideoEssay`
+      : `${cleanTitle}\n\nTeknoloji devlerinin çöküşleri, yapay zekâ balonu ve borsa skandallarının perde arkası. 🔔\n\n#Finans #Teknoloji #Ekonomi #VideoEssay`;
+    tags = lang === "en"
+      ? ["Finance", "Tech", "Business", "VideoEssay", "Economy", "AI"]
+      : ["Finans", "Teknoloji", "Ekonomi", "Borsa", "YapayZeka", "VideoEssay"];
+  } else if (cat === "absurd_science" || cat === "what_if" || cat === "whatif" || cat === "absurd_engineering") {
+    desc = lang === "en"
+      ? `${cleanTitle}\n\nMind-bending scientific thought experiments and physics anomalies animated with diagrams. 🔔\n\n#Physics #Science #WhatIf #ThoughtExperiment`
+      : `${cleanTitle}\n\nBilimsel düşünce deneyleri, absürt fizik ve mühendislik hesaplamaları! 🔔\n\n#Bilim #Fizik #EğerOlsaydı #DüşünceDeneyi`;
+    tags = lang === "en"
+      ? ["Physics", "Science", "WhatIf", "SimulationTheory", "ThoughtExperiment", "Engineering"]
+      : ["Bilim", "Fizik", "EğerOlsaydı", "DüşünceDeneyi", "Mühendislik"];
+  } else if (cat === "basketball_analysis" || cat === "basketball" || cat === "sports" || cat === "nba") {
+    desc = lang === "en"
+      ? `${cleanTitle}\n\nUnbelievable NBA moments, tactical play breakdowns, and untold basketball stories. 🏀🔔\n\n#Basketball #NBA #TheBasketballShow #NBAShorts #BasketballAnalysis`
+      : `${cleanTitle}\n\nTarihin en akıl almaz NBA anları ve taktiksel oyun kırılımları! 🏀🔔\n\n#Basketbol #NBA #TheBasketballShow #BasketbolAnaliz`;
+    tags = lang === "en"
+      ? ["Basketball", "NBA", "TheBasketballShow", "NBAShorts", "BasketballAnalysis", "Hoops"]
+      : ["Basketbol", "NBA", "TheBasketballShow", "BasketbolAnaliz", "NBATürkiye"];
+  } else if (cat === "travel" || cat === "gezi" || cat === "letstravel" || cat === "letstraveii") {
+    desc = lang === "en"
+      ? `${cleanTitle}\n\nDiscover incredible travel destinations, hidden gems, and authentic street food! ✈️🔔\n\n#Travel #ExploreTheWorld #LetsTravel #CityGuide`
+      : `${cleanTitle}\n\nDünyanın en büyüleyici seyahat rotaları ve gizli kalmış cennetleri! ✈️🔔\n\n#Seyahat #GeziRehberi #DünyaTuru #LetsTravel`;
+    tags = lang === "en"
+      ? ["Travel", "ExploreTheWorld", "LetsTravel", "CityGuide", "StreetFood"]
+      : ["Seyahat", "GeziRehberi", "DünyaTuru", "Tatil", "LetsTravel"];
+  } else if (cat === "documentary" || cat === "belgesel") {
+    desc = lang === "en"
+      ? `${cleanTitle}\n\nIn-depth documentary breakdown and research. 🔔\n\n#Documentary #DeepDive #Investigation`
+      : `${cleanTitle}\n\nDerinlemesine araştırma ve belgesel incelemesi. 🔔\n\n#Belgesel #Araştırma #İnceleme`;
+    tags = lang === "en"
+      ? ["Documentary", "DeepDive", "Investigation", "History"]
+      : ["Belgesel", "Araştırma", "İnceleme", "Bilgi"];
+  } else {
+    const titleKws = extractTitleKeywords(cleanTitle, 4);
+    const chPrefix = cleanChannel ? [cleanChannel] : [];
+    if (lang === "en") {
+      desc = `${cleanTitle}\n\nWatch till the end and share your thoughts in the comments! Subscribe for new videos! 🔔\n\n#Animation #Story #ShortFilm`;
+      tags = [...chPrefix, ...titleKws, "Animation", "Story", "Short Film"];
+    } else if (lang === "de") {
+      desc = `${cleanTitle}\n\nAbonniere den Kanal und aktiviere die Glocke für weitere Videos! 🔔\n\n#Animation #Geschichte #Kurzfilm`;
+      tags = [...chPrefix, ...titleKws, "Animation", "Geschichte", "Kurzfilm"];
+    } else if (lang === "es") {
+      desc = `${cleanTitle}\n\n¡Suscríbete y activa las notificaciones para más videos! 🔔\n\n#Animación #Historia #Cortometraje`;
+      tags = [...chPrefix, ...titleKws, "Animación", "Historia", "Cortometraje"];
+    } else if (lang === "fr") {
+      desc = `${cleanTitle}\n\nAbonnez-vous et activez la cloche pour plus de vidéos! 🔔\n\n#Animation #Histoire #CourtMétrage`;
+      tags = [...chPrefix, ...titleKws, "Animation", "Histoire", "CourtMétrage"];
+    } else {
+      desc = `${cleanTitle}\n\nYeni videolar için abone olmayı ve bildirimleri açmayı unutmayın! 🔔\n\n#Animasyon #Hikaye #Türkçeİçerik`;
+      tags = [...chPrefix, ...titleKws, "Animasyon", "Hikaye", "Türkçe İçerik"];
     }
   }
+  const seen = new Set();
+  tags = tags.filter(t => {
+    const s = String(t || "").trim();
+    if (!s) return false;
+    const k = s.toLowerCase();
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
   return { desc, tags };
 }
 
 function isBogusMetadataFallback(desc, tags, language, category) {
   const descStr = String(desc || "");
-  const tagsStr = Array.isArray(tags) ? tags.join(" ") : String(tags || "");
+  const descLow = descStr.toLowerCase();
+  const tagsArr = Array.isArray(tags) ? tags : String(tags || "").split(",");
   const lang = String(language || "tr").toLowerCase().trim();
   const cat = String(category || "reddit_stories").toLowerCase().trim();
 
   if (!cat.includes("whatsapp")) {
-    if (descStr.includes("WhatsApp") || descStr.includes("Gülmekten kırıp geçiren")) return true;
-    if (tagsStr.includes("BiDublaj") || tagsStr.includes("WhatsApp")) return true;
+    const leakedSignatures = [
+      "gülmekten kırıp geçiren",
+      "kendi yazmış ve seslendirmiş olduğumuz özgün ve eğlenceli mesajlaşma diyaloglarını",
+      "eğlenceli mesajlaşma diyaloglarını paylaşıyoruz",
+      "#whatsapp #diyalog",
+      "#whatsapp #komedi",
+      "bidublaj"
+    ];
+    if (leakedSignatures.some(sig => descLow.includes(sig))) return true;
+    const badWaTags = new Set(["bidublaj", "whatsapp", "whatsappstories", "whatsapp stories"]);
+    if (tagsArr.some(t => badWaTags.has(String(t || "").trim().toLowerCase()))) return true;
   }
   if (lang !== "tr") {
-    if (descStr.includes("Gülmekten kırıp geçiren") || descStr.includes("abone olmayı unutmayın") || descStr.includes("daha fazla video")) return true;
-    if (tagsStr.includes("Komedi") || tagsStr.includes("Mizah") || tagsStr.includes("BiDublaj") || tagsStr.includes("Gülmekten")) return true;
+    if (descLow.includes("gülmekten kırıp geçiren") || descLow.includes("abone olmayı unutmayın") || descLow.includes("daha fazla video")) return true;
+    const tagsLow = tagsArr.map(t => String(t || "").trim().toLowerCase());
+    if (tagsLow.some(t => ["komedi", "mizah", "bidublaj", "gülmekten"].includes(t))) return true;
   }
   return false;
 }
@@ -1231,7 +1367,14 @@ async function selectPlaylistOption(targetPlaylistName) {
 // ── Ana form doldurma (async — description, tag, kapak, AI & playlist için DOM bekler) ───────────
 async function fillForm(payload) {
   const plLang = payload.language || "tr";
-  const plCat = payload.category || (payload.folder && payload.folder.includes("whatsapp") ? "whatsapp_stories" : (payload.series_title ? "story" : "reddit_stories"));
+  const rawCat = String(payload.category || payload.topic_category || "").toLowerCase().trim();
+  const plCat = (rawCat && !["yuklenecek", "yuklenen", "arsiv"].includes(rawCat))
+    ? rawCat
+    : (payload.folder && payload.folder.includes("whatsapp")
+        ? "whatsapp_stories"
+        : ((payload.series_title || String(payload.channel_id || "").includes("story") || String(payload.channel_id || "").includes("niyaz") || String(payload.channel_id || "").includes("sezon"))
+            ? "story"
+            : "reddit_stories"));
   const chanSettings = payload._chanSettings || {};
 
   if (typeof StudioUploadHUD !== "undefined") StudioUploadHUD.setStep(2, "Başlık, açıklama ve etiketler dolduruluyor...");
@@ -1257,7 +1400,7 @@ async function fillForm(payload) {
   }
 
   if (!descriptionText || !tagsList || isBogusMetadataFallback(descriptionText, tagsList, plLang, plCat)) {
-    const loc = getLocalizedMetadataFallback(payload.title, plLang, plCat);
+    const loc = getLocalizedMetadataFallback(payload.title, plLang, plCat, payload.channel_name);
     if (!descriptionText || isBogusMetadataFallback(descriptionText, [], plLang, plCat)) {
       descriptionText = loc.desc;
       console.log(`[YT-OTO] Açıklama yerelleştirildi (${plLang}, ${plCat}):`, descriptionText);
@@ -2536,33 +2679,50 @@ async function loadVideosInModal() {
       
       const folderParts = (v.folder || "").split("/");
       const folderChanId = folderParts[0] ? folderParts[0].trim().toLowerCase() : "";
-      const folderChanIdAlpha = folderChanId.replace(/[^a-z0-9]/g, "");
-      
+      const folderChanIdAlpha = normalizeChannelString(folderChanId);
+      const activeChannelIdAlpha = normalizeChannelString(activeChannelId);
+
       const vChanName = (v.channel_name || "").trim().toLowerCase();
-      const vChanNameAlpha = vChanName.replace(/[^a-z0-9]/g, "");
-      
+      const vChanNameAlpha = normalizeChannelString(v.channel_name || "");
+
       const vChanId = (v.channel_id || "").trim().toLowerCase();
-      const vChanIdAlpha = vChanId.replace(/[^a-z0-9]/g, "");
-      
+      const vChanIdAlpha = normalizeChannelString(v.channel_id || "");
+
       // 1. Kanal ID eşleşmesi (En kesin yöntem)
       if (activeChannelId) {
-        if (folderChanId === activeChannelId || vChanId === activeChannelId || folderChanIdAlpha === activeChannelId || vChanIdAlpha === activeChannelId) {
+        if (
+          folderChanId === activeChannelId ||
+          vChanId === activeChannelId ||
+          (activeChannelIdAlpha && (
+            folderChanIdAlpha === activeChannelIdAlpha ||
+            vChanIdAlpha === activeChannelIdAlpha ||
+            vChanNameAlpha === activeChannelIdAlpha
+          ))
+        ) {
           return true;
         }
       }
-      
+
       // 2. Kanal Adı tam eşleşmesi
       if (activeChannelName) {
         const targetName = activeChannelName.trim().toLowerCase();
-        const targetNameAlpha = targetName.replace(/[^a-z0-9]/g, "");
-        if (vChanName === targetName || vChanId === targetName || vChanNameAlpha === targetNameAlpha || vChanIdAlpha === targetNameAlpha) {
+        const targetNameAlpha = normalizeChannelString(activeChannelName);
+        if (
+          vChanName === targetName ||
+          vChanId === targetName ||
+          (targetNameAlpha && (
+            vChanNameAlpha === targetNameAlpha ||
+            vChanIdAlpha === targetNameAlpha ||
+            folderChanIdAlpha === targetNameAlpha
+          ))
+        ) {
           return true;
         }
       }
-      
+
       // 3. Alt dizin ismine göre akıllı eşleşme (örn: ch_test_run... -> Test Run)
       if (activeChannelName) {
-        const targetNameAlpha = activeChannelName.trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+        const targetNameAlpha = normalizeChannelString(activeChannelName);
         if (folderChanIdAlpha && folderChanIdAlpha !== "ch" && folderChanIdAlpha !== "shorts" && folderChanIdAlpha.length >= 3) {
           if (targetNameAlpha.length >= 3) {
             if (folderChanIdAlpha.includes(targetNameAlpha) || targetNameAlpha.includes(folderChanIdAlpha)) {
@@ -7561,7 +7721,7 @@ async function runGeminiQueueAutomation(queueList, options = {}) {
     gemini_queue_phase: currentPhase
   });
 
-  logGemini(`📋 Kuyruk otomasyonu devrede! Toplam ${queueList.length} kanal, ${totalVideos} video işlenecek. Hedef: ${targetEnv === 'remote' ? 'Oracle Cloud Sunucusu (132.226.187.103)' : 'Lokal (Mac)'}`, "info");
+  logGemini(`📋 Kuyruk otomasyonu devrede! Toplam ${queueList.length} kanal, ${totalVideos} video işlenecek. Hedef: ${targetEnv === 'remote' ? 'Oracle Cloud Sunucusu (VPS)' : 'Lokal (Mac)'}`, "info");
 
   const thinkingBar = document.getElementById("gemini-thinking-bar");
   if (thinkingBar) thinkingBar.style.display = "block";
@@ -8544,7 +8704,7 @@ function openGeminiModal() {
       </label>
       <label style="display: flex; align-items: center; gap: 6px; font-size: 12.5px; cursor: pointer; color: #38bdf8; font-weight: 600;">
         <input type="radio" name="gemini-target-env" value="remote" style="accent-color: #38bdf8;">
-        Oracle Cloud Sunucusu (132.226.187.103)
+        Oracle Cloud Sunucusu (VPS)
       </label>
     </div>
     <label style="display: flex; align-items: center; gap: 6px; font-size: 11.5px; cursor: pointer; color: #e2e8f0; margin-top: 2px;">
@@ -8909,7 +9069,7 @@ function openGeminiModal() {
       </label>
       <label style="display: flex; align-items: center; gap: 6px; font-size: 12.5px; cursor: pointer; color: #38bdf8; font-weight: 600;">
         <input type="radio" name="gemini-queue-target-env" value="remote" style="accent-color: #38bdf8;">
-        Oracle Cloud Sunucusu (132.226.187.103)
+        Oracle Cloud Sunucusu (VPS)
       </label>
     </div>
     <label style="display: flex; align-items: center; gap: 6px; font-size: 11.5px; cursor: pointer; color: #e2e8f0; margin-top: 2px;">
@@ -10835,7 +10995,7 @@ Write a 35-40 second viral narration script formatted strictly as a single JSON 
 {
   "title": "High CTR title in ${targetLangName} with gaming emojis and #Shorts",
   "hook": "First 3 seconds gripping attention grabber in ${targetLangName}",
-  "narration": "Main voiceover commentary body in ${targetLangName} (60-85 words, highly engaging for voice clone 'Yeni Kayıt 3')",
+  "narration": "Main voiceover commentary body in ${targetLangName} (60-85 words, highly engaging for voice clone 'Yapildi 1')",
   "outro": "Viral comment-bait question in ${targetLangName} to trigger audience replies",
   "tags": ["shorts", "${channelId}", "viral", "clutch"]
 }
@@ -16103,20 +16263,20 @@ async function openGeminiCodeVideoModal() {
         <div style="display:flex; align-items:center; gap:9px;">
           <div style="width:30px; height:30px; border-radius:9px; background:linear-gradient(135deg, #ec4899, #8b5cf6); display:flex; align-items:center; justify-content:center; font-size:15px;">🎬</div>
           <div>
-            <div style="font-size:14px; font-weight:800; color:#f8fafc; letter-spacing:-0.2px;">Kodla Video Stüdyosu</div>
-            <div style="font-size:10.5px; color:#94a3b8;">1. Kanal &amp; Motor → 2. Konu → 3. Üret</div>
+            <div style="font-size:14px; font-weight:800; color:#f8fafc; letter-spacing:-0.2px;">Kodla Video Stüdyosu (2D / 3D)</div>
+            <div style="font-size:10.5px; color:#94a3b8;">@Skill ile Gemini → ZIP Yakala → Cinsiyet/Seri Klon Ses → Render</div>
           </div>
         </div>
         <button id="gemini-code-video-close" style="background:transparent; border:none; color:#94a3b8; font-size:18px; cursor:pointer; width:28px; height:28px; border-radius:7px; display:flex; align-items:center; justify-content:center;">✕</button>
       </div>
 
-      <!-- Body Content (Intentional 3-Step Flow) -->
+      <!-- Body Content -->
       <div style="padding:13px 16px; display:flex; flex-direction:column; gap:10px;">
 
-        <!-- ADIM 1: KANAL & MOTOR + SÜRE -->
+        <!-- ADIM 1: KANAL & @SKILL AYARLARI -->
         <div style="display:flex; flex-direction:column; gap:7px; background:rgba(15,23,42,0.55); border:1px solid rgba(148,163,184,0.16); border-radius:11px; padding:10px 11px;">
           <div style="display:flex; flex-direction:column; gap:4px;">
-            <label style="font-size:10.5px; font-weight:700; color:#94a3b8; text-transform:uppercase; letter-spacing:0.5px;">1 · Hedef Kanal</label>
+            <label style="font-size:10.5px; font-weight:700; color:#94a3b8; text-transform:uppercase; letter-spacing:0.5px;">1 · Hedef Kanal (Tüm Kategoriler)</label>
             <select id="code-video-channel-select" style="background:#1e293b; border:1px solid #334155; color:#f8fafc; padding:7px 10px; border-radius:8px; font-size:12.5px; outline:none; font-weight:600; cursor:pointer;">
               <option value="standalone_zero_to_one">✨ Genel / Özgür Video (0'dan Üretim)</option>
             </select>
@@ -16125,30 +16285,47 @@ async function openGeminiCodeVideoModal() {
               <span>•</span>
               <span>🏷️ <strong style="color:#c084fc;" id="code-badge-cat">genel</strong></span>
               <span>•</span>
-              <span>🎙️ <strong style="color:#34d399;" id="code-badge-voice">Yeni Kayıt 3</strong></span>
+              <span>🎙️ <strong style="color:#34d399;" id="code-badge-voice">Temiz Ses Kataloğu</strong></span>
             </div>
           </div>
 
-          <div style="display:grid; grid-template-columns: 1.15fr 0.85fr; gap:7px;">
+          <!-- Skill Mention + 2D/3D + Render Target + Format + Duration -->
+          <div style="display:grid; grid-template-columns: 1fr auto; gap:6px; align-items:end;">
             <div style="display:flex; flex-direction:column; gap:3px;">
-              <label style="font-size:10.5px; font-weight:700; color:#94a3b8; text-transform:uppercase; letter-spacing:0.4px;">🖼️ Görsel Motoru</label>
-              <select id="code-video-media-mode" style="background:#1e293b; border:1px solid #334155; color:#f8fafc; padding:7px 8px; border-radius:8px; font-size:12px; outline:none; font-weight:600; cursor:pointer;">
-                <option value="auto">✨ Otomatik (Kanal)</option>
-                <option value="egghead_toon_story">🎬 3D Yumurta-Kafa (IK Yürüyüş)</option>
-                <option value="puppet_comedy">🎭 2D Kukla Komedi Shorts</option>
-                <option value="blender_3d_cartoon">🧱 3B Blender Şehir</option>
-                <optgroup label="Diğer (Remotion / Görsel)">
-                  <option value="blender_3d_code">🎭 Blender 3D Anlatıcı</option>
-                  <option value="hybrid_25d_blender">🎨 Hızlı 2.5D (SDXL + Blender)</option>
-                  <option value="web">🌐 Gerçek Fotoğraf</option>
-                  <option value="gemini_ai">🎨 Gemini AI Görsel (4x)</option>
-                  <option value="none">📐 Sadece Kod / SVG</option>
-                </optgroup>
+              <label style="font-size:10px; font-weight:700; color:#94a3b8; text-transform:uppercase;">⚡ Gemini Skill Adı (@&quot;skill&quot;)</label>
+              <input id="code-skill-name-input" type="text" value="Turkish Stickman Remotion Director" placeholder='Örn: Turkish Stickman Remotion Director' style="background:#1e293b; border:1px solid #334155; color:#f8fafc; padding:6px 9px; border-radius:8px; font-size:12px; outline:none; font-weight:600;" />
+            </div>
+            <button id="code-skill-copy-template-btn" type="button" title="Güncellenmiş 2D/3D Gemini Skill dokümanını kopyala" style="background:rgba(139,92,246,0.2); border:1px solid rgba(139,92,246,0.45); color:#ddd6fe; padding:6px 9px; border-radius:8px; font-size:11px; font-weight:700; cursor:pointer; white-space:nowrap;">📋 Skill Kopyala</button>
+          </div>
+
+          <div style="display:grid; grid-template-columns: 1fr 1fr; gap:7px;">
+            <div style="display:flex; flex-direction:column; gap:3px;">
+              <label style="font-size:10px; font-weight:700; color:#94a3b8; text-transform:uppercase;">🧊 Görsel Boyut</label>
+              <select id="code-skill-dimension-select" style="background:#1e293b; border:1px solid #334155; color:#f8fafc; padding:7px 8px; border-radius:8px; font-size:12px; outline:none; font-weight:700; cursor:pointer;">
+                <option value="2d">✏️ 2D Vektör / Stickman</option>
+                <option value="3d">🧊 3D Three.js WebGL</option>
               </select>
             </div>
             <div style="display:flex; flex-direction:column; gap:3px;">
-              <label id="code-video-duration-label" style="font-size:10.5px; font-weight:700; color:#94a3b8; text-transform:uppercase; letter-spacing:0.4px;">⏱️ Süre</label>
-              <select id="code-video-duration-select" style="background:#1e293b; border:1px solid #334155; color:#f8fafc; padding:7px 8px; border-radius:8px; font-size:12px; outline:none; font-weight:700; cursor:pointer;">
+              <label style="font-size:10px; font-weight:700; color:#94a3b8; text-transform:uppercase;">🖥️ Render Ortamı</label>
+              <select id="code-skill-render-target" style="background:#1e293b; border:1px solid #334155; color:#f8fafc; padding:7px 8px; border-radius:8px; font-size:12px; outline:none; font-weight:700; cursor:pointer;">
+                <option value="local">💻 Yerel Mac (Lokal)</option>
+                <option value="vps">☁️ Oracle Cloud (VPS)</option>
+              </select>
+            </div>
+          </div>
+
+          <div style="display:grid; grid-template-columns: 1fr 1fr 0.9fr; gap:6px;">
+            <div style="display:flex; flex-direction:column; gap:3px;">
+              <label style="font-size:10px; font-weight:700; color:#94a3b8; text-transform:uppercase;">📐 Format</label>
+              <select id="code-video-format-select" style="background:#1e293b; border:1px solid #334155; color:#f8fafc; padding:6px 8px; border-radius:8px; font-size:11.5px; outline:none; cursor:pointer;">
+                <option value="9:16">📱 9:16 Shorts</option>
+                <option value="16:9">🖥️ 16:9 Yatay</option>
+              </select>
+            </div>
+            <div style="display:flex; flex-direction:column; gap:3px;">
+              <label id="code-video-duration-label" style="font-size:10px; font-weight:700; color:#94a3b8; text-transform:uppercase;">⏱️ Süre</label>
+              <select id="code-video-duration-select" style="background:#1e293b; border:1px solid #334155; color:#f8fafc; padding:6px 8px; border-radius:8px; font-size:11.5px; outline:none; font-weight:700; cursor:pointer;">
                 <option value="30">⚡ 30 sn</option>
                 <option value="45">🎯 45 sn</option>
                 <option value="60" selected>🎬 60 sn</option>
@@ -16161,6 +16338,21 @@ async function openGeminiCodeVideoModal() {
                 <option value="600">🎥 10 dk</option>
               </select>
             </div>
+            <div style="display:flex; flex-direction:column; gap:3px;">
+              <label style="font-size:10px; font-weight:700; color:#94a3b8; text-transform:uppercase;">📦 Kapsam</label>
+              <select id="code-skill-scope-select" style="background:#1e293b; border:1px solid #334155; color:#f8fafc; padding:6px 8px; border-radius:8px; font-size:11.5px; outline:none; font-weight:700; cursor:pointer;">
+                <option value="single">🎬 Tek Bölüm</option>
+                <option value="season">📚 Tam Sezon</option>
+              </select>
+            </div>
+          </div>
+
+          <div style="display:flex; flex-direction:column; gap:3px;">
+            <label style="font-size:10px; font-weight:700; color:#94a3b8; text-transform:uppercase;">🎭 Devam Eden Seri (Klon Sesleri Otomatik Kilitler)</label>
+            <select id="code-skill-series-select" style="background:#1e293b; border:1px solid #334155; color:#f8fafc; padding:6px 9px; border-radius:8px; font-size:12px; outline:none; cursor:pointer;">
+              <option value="">🆕 Yeni Tekil Video veya Yeni Seri</option>
+            </select>
+            <div id="code-skill-series-preview" style="display:none; font-size:10.5px; color:#34d399; background:rgba(16,185,129,0.1); border:1px solid rgba(16,185,129,0.28); border-radius:7px; padding:5px 8px;"></div>
           </div>
         </div>
 
@@ -16190,86 +16382,126 @@ async function openGeminiCodeVideoModal() {
           </div>
         </div>
 
-        <!-- ADIM 2: KONU -->
+        <!-- ADIM 2: KONU & @SKILL İLE GEMİNİ'YE GÖNDER -->
         <div style="display:flex; flex-direction:column; gap:5px;">
           <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
-            <label style="font-size:10.5px; font-weight:700; color:#94a3b8; text-transform:uppercase; letter-spacing:0.4px;">2 · Video Konusu</label>
+            <label style="font-size:10.5px; font-weight:700; color:#94a3b8; text-transform:uppercase; letter-spacing:0.4px;">2 · Video Konusu / Senaryo Fikri</label>
             <button id="code-video-fetch-trends-btn" type="button" style="background:rgba(14,165,233,0.16); border:1px solid rgba(56,189,248,0.35); color:#7dd3fc; padding:2px 8px; border-radius:6px; font-size:10.5px; font-weight:700; cursor:pointer;">🔥 Trend Çek</button>
           </div>
           <div id="code-video-live-trends-row" style="display:none; gap:5px; flex-wrap:wrap; padding:2px 0;"></div>
           <textarea id="code-video-topic-input" rows="2" placeholder="Örn: Kızın yanında diyetteyim dedikten 5 dk sonra..." style="background:#1e293b; border:1px solid #334155; color:#f8fafc; padding:8px 10px; border-radius:9px; font-size:12.5px; outline:none; resize:none; font-family:inherit;"></textarea>
           <div style="display:flex; gap:5px; flex-wrap:wrap;" id="code-video-chips-row"></div>
-        </div>
-
-        <!-- ADIM 3: TEK ANA ÜRETİM BUTONU -->
-        <div style="display:flex; flex-direction:column; gap:6px;">
-          <button id="code-video-oneclick-btn" type="button" style="background:linear-gradient(135deg, #ec4899, #8b5cf6, #06b6d4); color:white; border:none; padding:11px 14px; border-radius:10px; font-size:13px; font-weight:800; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:8px; box-shadow:0 4px 16px rgba(139,92,246,0.35);">
-            <span>⚡ Tek Tıkla Video Üret (Senaryo → Görsel → Render)</span>
+          <button id="code-skill-send-btn" type="button" style="background:linear-gradient(135deg, #ec4899, #8b5cf6, #06b6d4); color:white; border:none; padding:10px 14px; border-radius:10px; font-size:12.5px; font-weight:800; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:8px; box-shadow:0 4px 16px rgba(139,92,246,0.35);">
+            <span>🚀 1. @Skill ile Gemini&#39;ye İstem Gönder (Ses Kataloğu Dahil)</span>
           </button>
-
-          <div id="code-video-batch-row" style="display:none; align-items:center; gap:6px;">
-            <span style="font-size:11px; color:#cbd5e1; font-weight:600; white-space:nowrap;">📦 Sıradaki</span>
-            <input id="code-video-batch-count" type="number" min="1" max="20" value="3" style="width:46px; background:#1e293b; border:1px solid #334155; color:#f8fafc; padding:5px; border-radius:7px; font-size:12px; font-weight:700; text-align:center;" />
-            <button id="code-video-batch-btn" type="button" style="flex:1; background:linear-gradient(135deg, #10b981, #059669); color:white; border:none; padding:7px 10px; border-radius:8px; font-size:11.5px; font-weight:700; cursor:pointer;">🔁 Plandan Otomatik Üret</button>
-            <button id="code-video-batch-stop-btn" type="button" style="display:none; background:#dc2626; color:white; border:none; padding:7px 12px; border-radius:8px; font-size:11.5px; font-weight:700; cursor:pointer;">⏹️</button>
-          </div>
         </div>
 
-        <!-- KAPALI ÇEKMECE 1: ÇOK BÖLÜMLÜ SERİ MODU -->
-        <details id="code-video-series-drawer" style="display:none; background:rgba(245,158,11,0.07); border:1px solid rgba(245,158,11,0.3); border-radius:10px; padding:7px 10px;">
-          <summary style="font-size:11.5px; font-weight:700; color:#fbbf24; cursor:pointer; user-select:none;">📚 Çok Bölümlü Hikâye Serisi (1→N)</summary>
-          <div id="code-video-story-series-section" style="display:none; flex-direction:column; gap:7px; margin-top:8px;">
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
-              <span style="font-size:11px; font-weight:700; color:#fde68a;">Seri Ayarları</span>
-              <button id="code-story-load-queue-btn" type="button" style="background:#1e293b; border:1px solid rgba(56,189,248,0.4); color:#38bdf8; font-size:10.5px; font-weight:700; padding:3px 8px; border-radius:6px; cursor:pointer;">📥 Dashboard Kuyruğunu Çek</button>
-            </div>
-            <div style="display:grid; grid-template-columns: 1.4fr 0.6fr; gap:6px;">
-              <select id="code-story-source-mode" style="background:#0f172a; border:1px solid #334155; color:#f8fafc; padding:6px 8px; border-radius:7px; font-size:11.5px; font-weight:600;">
-                <option value="file">📄 Yerel Dosyadan (.txt / .rtf / .md)</option>
-                <option value="auto">✨ Otomatik Konu / Plandan Seri</option>
-                <option value="dashboard">📥 Dashboard Seri Görevi</option>
-              </select>
-              <select id="code-story-episode-count" style="background:#0f172a; border:1px solid #334155; color:#fbbf24; padding:6px 8px; border-radius:7px; font-size:11.5px; font-weight:700;">
-                <option value="1">1 Bölüm</option>
-                <option value="2">2 Bölüm</option>
-                <option value="3" selected>3 Bölüm</option>
-                <option value="4">4 Bölüm</option>
-                <option value="5">5 Bölüm</option>
-                <option value="6">6 Bölüm</option>
-                <option value="8">8 Bölüm</option>
-                <option value="10">10 Bölüm</option>
-              </select>
-            </div>
-            <div style="display:grid; grid-template-columns: 1.15fr 0.85fr; gap:6px; align-items:center;">
-              <select id="code-story-narration-style" style="background:#0f172a; border:1px solid #334155; color:#f8fafc; padding:6px 8px; border-radius:7px; font-size:11px; font-weight:700;">
-                <option value="staccato_hud_ab" selected>⚡ Staccato &amp; HUD (@maveratropi)</option>
-                <option value="sen_deneyi">🧠 2. Tekil Şahıs (@merakettiler)</option>
-                <option value="hibrit_viral">🎭 Hibrit Viral Masal</option>
-                <option value="classic_storybook">📖 Klasik Edebi Masal</option>
-              </select>
-              <label style="display:flex; align-items:center; gap:5px; font-size:11px; color:#fde68a; font-weight:700; cursor:pointer; background:#0f172a; border:1px solid #334155; border-radius:7px; padding:6px 8px;">
-                <input id="code-story-choice-ending" type="checkbox" checked />
-                <span>Bölüm Sonu A/B</span>
-              </label>
-            </div>
-            <input id="code-story-prev-choice" type="text" placeholder="Önceki Bölüm Seçimi (Opsiyonel)" style="background:#0f172a; border:1px solid #334155; color:#cbd5e1; padding:5px 9px; border-radius:7px; font-size:11px;" />
-            <input id="code-story-series-title" type="text" placeholder="Seri Başlığı (ör. Sisle Kaplı Fenerin Sırrı)" style="background:#0f172a; border:1px solid #334155; color:#f8fafc; padding:6px 9px; border-radius:7px; font-size:11.5px;" />
-            <div id="code-story-file-row" style="display:flex; align-items:center; gap:6px;">
-              <input id="code-story-file-input" type="file" accept=".txt,.rtf,.md,.docx" style="flex:1; font-size:11px; color:#cbd5e1;" />
-              <span id="code-story-file-info" style="font-size:10.5px; color:#34d399; font-weight:600;"></span>
-            </div>
-            <textarea id="code-story-raw-text" rows="3" placeholder="Hikaye metni..." style="width:100%; box-sizing:border-box; background:#020617; border:1px solid #334155; color:#e2e8f0; padding:6px 8px; border-radius:7px; font-size:11px; resize:vertical;"></textarea>
-            <div style="display:flex; gap:6px;">
-              <button id="code-story-run-series-btn" type="button" style="flex:1; background:linear-gradient(135deg, #f59e0b, #ea580c); color:#fff; border:none; padding:8px 10px; border-radius:8px; font-size:11.5px; font-weight:800; cursor:pointer;">🚀 N Bölümlük Seriyi Sırayla Üret</button>
-              <button id="code-story-stop-series-btn" type="button" style="display:none; background:#dc2626; color:#fff; border:none; padding:8px 10px; border-radius:8px; font-size:11.5px; font-weight:700; cursor:pointer;">⏹️</button>
-            </div>
+        <!-- ADIM 3: GEMİNİ ÇIKTISINI YAKALA (.ZIP / PAKET) -->
+        <div style="display:flex; flex-direction:column; gap:6px; background:rgba(15,23,42,0.65); border:1px solid rgba(56,189,248,0.28); border-radius:11px; padding:9px 11px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+            <span style="font-size:10.5px; font-weight:700; color:#7dd3fc; text-transform:uppercase;">3 · Gemini Üretim Paketini Yakala</span>
+            <span id="code-skill-zip-alert" style="display:none; font-size:10px; font-weight:700; color:#34d399; background:rgba(16,185,129,0.16); padding:2px 7px; border-radius:999px;">✅ Yeni .ZIP İndirildi!</span>
           </div>
-        </details>
+          <div style="display:grid; grid-template-columns: 1fr 1fr; gap:6px;">
+            <button id="code-skill-grab-zip-btn" type="button" style="background:linear-gradient(135deg, #0284c7, #2563eb); color:#fff; border:none; padding:7px 9px; border-radius:8px; font-size:11px; font-weight:700; cursor:pointer;">📥 Son Gemini .ZIP&#39;ini Al</button>
+            <label for="code-skill-upload-zip-input" style="background:#1e293b; border:1px solid #475569; color:#e2e8f0; padding:7px 9px; border-radius:8px; font-size:11px; font-weight:700; cursor:pointer; text-align:center;">📁 .ZIP Dosyası Yükle</label>
+            <input id="code-skill-upload-zip-input" type="file" accept=".zip" style="display:none;" />
+          </div>
+          <button id="code-skill-capture-json-btn" type="button" style="background:rgba(30,41,59,0.85); border:1px solid #334155; color:#cbd5e1; padding:5px 9px; border-radius:7px; font-size:11px; font-weight:600; cursor:pointer;">🧩 Alternatif: Sohbetten JSON Paketini Yakala</button>
+        </div>
 
-        <!-- KAPALI ÇEKMECE 2: GELİŞMİŞ AYARLAR & MANUEL KONTROL -->
-        <details id="code-video-advanced-drawer" style="background:rgba(15,23,42,0.55); border:1px solid rgba(148,163,184,0.18); border-radius:10px; padding:7px 10px;">
-          <summary style="font-size:11.5px; font-weight:700; color:#cbd5e1; cursor:pointer; user-select:none;">⚙️ Gelişmiş Ayarlar &amp; Manuel Kontrol</summary>
-          <div style="display:flex; flex-direction:column; gap:8px; margin-top:9px;">
+        <!-- ADIM 4: KARAKTER SES EŞLEŞTİRME & SERİ KİLİDİ -->
+        <div id="code-skill-cast-card" style="display:none; flex-direction:column; gap:8px; background:rgba(15,23,42,0.8); border:1px solid rgba(16,185,129,0.38); border-radius:11px; padding:10px 11px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
+            <span style="font-size:11px; font-weight:800; color:#34d399;">🎙️ 4 · Karakter Klon Ses Eşleştirme</span>
+            <span id="code-skill-project-badge" style="font-size:10px; font-weight:700; color:#c4b5fd; background:rgba(139,92,246,0.18); padding:2px 8px; border-radius:999px;">2D</span>
+          </div>
+          <input id="code-skill-title-input" type="text" placeholder="Video Başlığı" style="background:#0f172a; border:1px solid #334155; color:#f8fafc; padding:6px 9px; border-radius:7px; font-size:12px; font-weight:700;" />
+          <div id="code-skill-speakers-list" style="display:flex; flex-direction:column; gap:7px; max-height:220px; overflow-y:auto;"></div>
+          <div style="display:flex; flex-direction:column; gap:5px; background:rgba(245,158,11,0.08); border:1px solid rgba(245,158,11,0.3); border-radius:8px; padding:7px 9px;">
+            <label style="display:flex; align-items:center; gap:6px; font-size:11px; font-weight:700; color:#fde68a; cursor:pointer;">
+              <input id="code-skill-is-series-checkbox" type="checkbox" />
+              <span>Bu videonun ilerleyen bölümleri olacak mı?</span>
+            </label>
+            <input id="code-skill-series-title-input" type="text" placeholder="Seri Adı (ör. Karakol Dosyası)" style="display:none; background:#0f172a; border:1px solid #475569; color:#f8fafc; padding:5px 8px; border-radius:6px; font-size:11.5px;" />
+            <div style="font-size:10px; color:#cbd5e1;">İşaretlenirse bu karakterlerin klon sesleri kaydedilir; sonraki bölümlerde tekrar sorulmaz.</div>
+          </div>
+          <button id="code-skill-render-btn" type="button" style="background:linear-gradient(135deg, #10b981, #059669); color:#fff; border:none; padding:10px 14px; border-radius:9px; font-size:12.5px; font-weight:800; cursor:pointer; box-shadow:0 4px 14px rgba(16,185,129,0.35);">
+            <span>🎬 Klasörden Stickman Video ile Üret (yüklenecek)</span>
+          </button>
+        </div>
+
+        <!-- KLASİK MODLAR & GELİŞMİŞ ÇEKMECE (Bozulmadan Korundu) -->
+        <details id="code-video-advanced-drawer" style="background:rgba(15,23,42,0.45); border:1px solid rgba(148,163,184,0.16); border-radius:10px; padding:7px 10px;">
+          <summary style="font-size:11px; font-weight:700; color:#94a3b8; cursor:pointer; user-select:none;">⚙️ Klasik Tek-Tık / Blender / TSX / Toplu Plan Araçları</summary>
+          <div style="display:flex; flex-direction:column; gap:8px; margin-top:8px;">
+            <select id="code-video-media-mode" style="background:#1e293b; border:1px solid #334155; color:#f8fafc; padding:6px 8px; border-radius:8px; font-size:11.5px; outline:none; font-weight:600; cursor:pointer;">
+              <option value="auto">✨ Otomatik (Kanal)</option>
+              <option value="egghead_toon_story">🎬 3D Yumurta-Kafa (IK Yürüyüş)</option>
+              <option value="puppet_comedy">🎭 2D Kukla Komedi Shorts</option>
+              <option value="blender_3d_cartoon">🧱 3B Blender Şehir</option>
+              <option value="blender_3d_code">🎭 Blender 3D Anlatıcı</option>
+              <option value="hybrid_25d_blender">🎨 Hızlı 2.5D (SDXL + Blender)</option>
+              <option value="web">🌐 Gerçek Fotoğraf</option>
+              <option value="gemini_ai">🎨 Gemini AI Görsel (4x)</option>
+              <option value="none">📐 Sadece Kod / SVG</option>
+            </select>
+            <button id="code-video-oneclick-btn" type="button" style="background:linear-gradient(135deg, #6366f1, #8b5cf6); color:white; border:none; padding:8px 12px; border-radius:8px; font-size:11.5px; font-weight:700; cursor:pointer;">⚡ Klasik Tek Tıkla Video Üret</button>
+            <div id="code-video-batch-row" style="display:none; align-items:center; gap:6px;">
+              <span style="font-size:11px; color:#cbd5e1; font-weight:600; white-space:nowrap;">📦 Sıradaki</span>
+              <input id="code-video-batch-count" type="number" min="1" max="20" value="3" style="width:46px; background:#1e293b; border:1px solid #334155; color:#f8fafc; padding:5px; border-radius:7px; font-size:12px; font-weight:700; text-align:center;" />
+              <button id="code-video-batch-btn" type="button" style="flex:1; background:linear-gradient(135deg, #10b981, #059669); color:white; border:none; padding:7px 10px; border-radius:8px; font-size:11.5px; font-weight:700; cursor:pointer;">🔁 Plandan Otomatik Üret</button>
+              <button id="code-video-batch-stop-btn" type="button" style="display:none; background:#dc2626; color:white; border:none; padding:7px 12px; border-radius:8px; font-size:11.5px; font-weight:700; cursor:pointer;">⏹️</button>
+            </div>
+            <details id="code-video-series-drawer" style="display:none; background:rgba(245,158,11,0.07); border:1px solid rgba(245,158,11,0.3); border-radius:10px; padding:7px 10px;">
+              <summary style="font-size:11.5px; font-weight:700; color:#fbbf24; cursor:pointer; user-select:none;">📚 Çok Bölümlü Hikâye Serisi (1→N)</summary>
+              <div id="code-video-story-series-section" style="display:none; flex-direction:column; gap:7px; margin-top:8px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+                  <span style="font-size:11px; font-weight:700; color:#fde68a;">Seri Ayarları</span>
+                  <button id="code-story-load-queue-btn" type="button" style="background:#1e293b; border:1px solid rgba(56,189,248,0.4); color:#38bdf8; font-size:10.5px; font-weight:700; padding:3px 8px; border-radius:6px; cursor:pointer;">📥 Dashboard Kuyruğunu Çek</button>
+                </div>
+                <div style="display:grid; grid-template-columns: 1.4fr 0.6fr; gap:6px;">
+                  <select id="code-story-source-mode" style="background:#0f172a; border:1px solid #334155; color:#f8fafc; padding:6px 8px; border-radius:7px; font-size:11.5px; font-weight:600;">
+                    <option value="file">📄 Yerel Dosyadan (.txt / .rtf / .md)</option>
+                    <option value="auto">✨ Otomatik Konu / Plandan Seri</option>
+                    <option value="dashboard">📥 Dashboard Seri Görevi</option>
+                  </select>
+                  <select id="code-story-episode-count" style="background:#0f172a; border:1px solid #334155; color:#fbbf24; padding:6px 8px; border-radius:7px; font-size:11.5px; font-weight:700;">
+                    <option value="1">1 Bölüm</option>
+                    <option value="2">2 Bölüm</option>
+                    <option value="3" selected>3 Bölüm</option>
+                    <option value="4">4 Bölüm</option>
+                    <option value="5">5 Bölüm</option>
+                    <option value="6">6 Bölüm</option>
+                    <option value="8">8 Bölüm</option>
+                    <option value="10">10 Bölüm</option>
+                  </select>
+                </div>
+                <div style="display:grid; grid-template-columns: 1.15fr 0.85fr; gap:6px; align-items:center;">
+                  <select id="code-story-narration-style" style="background:#0f172a; border:1px solid #334155; color:#f8fafc; padding:6px 8px; border-radius:7px; font-size:11px; font-weight:700;">
+                    <option value="staccato_hud_ab" selected>⚡ Staccato &amp; HUD (@maveratropi)</option>
+                    <option value="sen_deneyi">🧠 2. Tekil Şahıs (@merakettiler)</option>
+                    <option value="hibrit_viral">🎭 Hibrit Viral Masal</option>
+                    <option value="classic_storybook">📖 Klasik Edebi Masal</option>
+                  </select>
+                  <label style="display:flex; align-items:center; gap:5px; font-size:11px; color:#fde68a; font-weight:700; cursor:pointer; background:#0f172a; border:1px solid #334155; border-radius:7px; padding:6px 8px;">
+                    <input id="code-story-choice-ending" type="checkbox" checked />
+                    <span>Bölüm Sonu A/B</span>
+                  </label>
+                </div>
+                <input id="code-story-prev-choice" type="text" placeholder="Önceki Bölüm Seçimi (Opsiyonel)" style="background:#0f172a; border:1px solid #334155; color:#cbd5e1; padding:5px 9px; border-radius:7px; font-size:11px;" />
+                <input id="code-story-series-title" type="text" placeholder="Seri Başlığı (ör. Sisle Kaplı Fenerin Sırrı)" style="background:#0f172a; border:1px solid #334155; color:#f8fafc; padding:6px 9px; border-radius:7px; font-size:11.5px;" />
+                <div id="code-story-file-row" style="display:flex; align-items:center; gap:6px;">
+                  <input id="code-story-file-input" type="file" accept=".txt,.rtf,.md,.docx" style="flex:1; font-size:11px; color:#cbd5e1;" />
+                  <span id="code-story-file-info" style="font-size:10.5px; color:#34d399; font-weight:600;"></span>
+                </div>
+                <textarea id="code-story-raw-text" rows="3" placeholder="Hikaye metni..." style="width:100%; box-sizing:border-box; background:#020617; border:1px solid #334155; color:#e2e8f0; padding:6px 8px; border-radius:7px; font-size:11px; resize:vertical;"></textarea>
+                <div style="display:flex; gap:6px;">
+                  <button id="code-story-run-series-btn" type="button" style="flex:1; background:linear-gradient(135deg, #f59e0b, #ea580c); color:#fff; border:none; padding:8px 10px; border-radius:8px; font-size:11.5px; font-weight:800; cursor:pointer;">🚀 N Bölümlük Seriyi Sırayla Üret</button>
+                  <button id="code-story-stop-series-btn" type="button" style="display:none; background:#dc2626; color:#fff; border:none; padding:8px 10px; border-radius:8px; font-size:11.5px; font-weight:700; cursor:pointer;">⏹️</button>
+                </div>
+              </div>
+            </details>
 
             <div style="display:grid; grid-template-columns: 1fr 1fr; gap:7px;">
               <div style="display:flex; flex-direction:column; gap:3px;">
@@ -16294,13 +16526,6 @@ async function openGeminiCodeVideoModal() {
                 </select>
               </div>
               <div style="display:flex; flex-direction:column; gap:3px;">
-                <label style="font-size:10px; font-weight:700; color:#94a3b8; text-transform:uppercase;">📐 Format &amp; FPS</label>
-                <select id="code-video-format-select" style="background:#1e293b; border:1px solid #334155; color:#f8fafc; padding:6px 8px; border-radius:8px; font-size:11.5px; outline:none; cursor:pointer;">
-                  <option value="9:16">📱 9:16 Shorts</option>
-                  <option value="16:9">🖥️ 16:9 Yatay</option>
-                </select>
-              </div>
-              <div style="display:flex; flex-direction:column; gap:3px;">
                 <label style="font-size:10px; font-weight:700; color:#94a3b8; text-transform:uppercase;">🎵 Müzik Seviyesi</label>
                 <select id="code-video-bgm-level" style="background:#1e293b; border:1px solid #334155; color:#f8fafc; padding:6px 8px; border-radius:8px; font-size:11.5px; outline:none; font-weight:600; cursor:pointer;">
                   <option value="balanced">🔊 Dengeli</option>
@@ -16308,7 +16533,7 @@ async function openGeminiCodeVideoModal() {
                   <option value="off">🔇 Kapalı</option>
                 </select>
               </div>
-              <div style="grid-column:1 / -1; display:flex; flex-direction:column; gap:3px;">
+              <div style="display:flex; flex-direction:column; gap:3px;">
                 <label style="font-size:10px; font-weight:700; color:#94a3b8; text-transform:uppercase;">💬 Kelime Altyazıları</label>
                 <select id="code-video-subtitles-select" style="background:#1e293b; border:1px solid #334155; color:#f8fafc; padding:6px 8px; border-radius:8px; font-size:11.5px; outline:none; font-weight:600; cursor:pointer;">
                   <option value="true">✅ Açık (Kelime Vurgulu)</option>
@@ -16522,10 +16747,55 @@ async function openGeminiCodeVideoModal() {
     });
 
     renderCodeVideoChips(false, true);
+
+    // Skill Studio event listeners
+    chrome.storage.local.get(["codeSkillName", "codeSkillDimension", "codeSkillRenderTarget"], (saved) => {
+      const skIn = document.getElementById("code-skill-name-input");
+      const dimSel = document.getElementById("code-skill-dimension-select");
+      const rtSel = document.getElementById("code-skill-render-target");
+      if (skIn && saved?.codeSkillName) skIn.value = saved.codeSkillName;
+      if (dimSel && saved?.codeSkillDimension) dimSel.value = saved.codeSkillDimension;
+      if (rtSel && saved?.codeSkillRenderTarget) rtSel.value = saved.codeSkillRenderTarget;
+    });
+    document.getElementById("code-skill-name-input")?.addEventListener("change", (e) => {
+      chrome.storage.local.set({ codeSkillName: String(e.target.value || "").trim() });
+    });
+    document.getElementById("code-skill-dimension-select")?.addEventListener("change", (e) => {
+      chrome.storage.local.set({ codeSkillDimension: e.target.value });
+    });
+    document.getElementById("code-skill-render-target")?.addEventListener("change", (e) => {
+      chrome.storage.local.set({ codeSkillRenderTarget: e.target.value });
+    });
+    document.getElementById("code-skill-copy-template-btn")?.addEventListener("click", handleCopySkillTemplate);
+    document.getElementById("code-skill-send-btn")?.addEventListener("click", handleSendSkillPromptToGemini);
+    document.getElementById("code-skill-grab-zip-btn")?.addEventListener("click", handleIngestLatestGeminiZip);
+    document.getElementById("code-skill-upload-zip-input")?.addEventListener("change", handleIngestSelectedZipFile);
+    document.getElementById("code-skill-capture-json-btn")?.addEventListener("click", handleIngestInlineBundleFromGemini);
+    document.getElementById("code-skill-series-select")?.addEventListener("change", updateSelectedSeriesPreview);
+    document.getElementById("code-skill-is-series-checkbox")?.addEventListener("change", (e) => {
+      const inp = document.getElementById("code-skill-series-title-input");
+      if (inp) inp.style.display = e.target.checked ? "block" : "none";
+    });
+    document.getElementById("code-skill-render-btn")?.addEventListener("click", handleStartSkillFolderRender);
+
+    if (typeof chrome !== "undefined" && chrome.runtime?.onMessage) {
+      chrome.runtime.onMessage.addListener((msg) => {
+        if (msg?.type === "GEMINI_ZIP_DOWNLOADED") {
+          const alertEl = document.getElementById("code-skill-zip-alert");
+          if (alertEl) {
+            alertEl.style.display = "inline-block";
+            alertEl.textContent = "✅ Yeni .ZIP İndirildi!";
+          }
+          showCodeVideoStatus("📦 Gemini'den yeni .zip paketi indirildi! 'Son Gemini .ZIP'ini Al' butonuna tıklayın.", 30);
+        }
+      });
+    }
   }
 
   panel.style.display = "flex";
   await populateCodeVideoChannels();
+  await ensureCleanVoiceCatalogLoaded().catch(() => null);
+  await loadChannelSeriesCastsForExtension().catch(() => null);
 }
 
 async function populateCodeVideoChannels() {
@@ -16893,10 +17163,11 @@ async function updateCodeVideoChannelBadge(opts = {}) {
       langEl.style.color = isEn ? "#38bdf8" : "#fbbf24";
     }
     if (catEl) catEl.textContent = "0'dan Özgür Üretim";
-    if (voiceEl) voiceEl.textContent = "Yeni Kayıt 3 (vc_1792868444)";
+    if (voiceEl) voiceEl.textContent = "Yapildi 1 + Temiz Katalog";
     updateCodeVideoStyleBarUI(channelId, null);
     renderCodeVideoChips(isEn, true);
     await loadCodeVideoChannelPlan(channelId);
+    await loadChannelSeriesCastsForExtension().catch(() => null);
     codeVideoLastAutoChannel = channelId;
     updateCodeVideoStorySectionVisibility();
     updateCodeVideoVisualEngineUI();
@@ -16940,9 +17211,10 @@ async function updateCodeVideoChannelBadge(opts = {}) {
     langEl.style.color = isEn ? "#38bdf8" : "#34d399";
   }
   if (catEl) catEl.textContent = cat;
-  if (voiceEl) voiceEl.textContent = "Yeni Kayıt 3 (vc_1792868444)";
+  if (voiceEl) voiceEl.textContent = "Yapildi 1 + Temiz Katalog";
   updateCodeVideoStyleBarUI(channelId, chInfo);
   renderCodeVideoChips(isEn, false);
+  await loadChannelSeriesCastsForExtension().catch(() => null);
   updateCodeVideoStorySectionVisibility();
   updateCodeVideoVisualEngineUI();
 }
@@ -18434,7 +18706,7 @@ export const VideoConfig = {
   title: "${safeTitle}",
   description: "2-3 compelling sentences summarizing THIS exact video + Channel: ${ctx.channelName}${ctx.youtubeHandle ? ` (${ctx.youtubeHandle})` : ""} + relevant hashtags matching the topic & channel style",
   tags: ["${safeTitle}", "${ctx.channelName}", "3-6 topic-specific YouTube tags matching this video only"],
-  voiceText: "${ep ? ep.narration.replace(/"/g, '\\"') : `Write an intense, plain-English ${minWords}-${maxWords} word (~${targetDur}s) narration script tailored for cloned voice 'Yeni Kayıt 3' — crystal clear for everyday viewers.`}",
+  voiceText: "${ep ? ep.narration.replace(/"/g, '\\"') : `Write an intense, plain-English ${minWords}-${maxWords} word (~${targetDur}s) narration script tailored for cloned voice 'Yapildi 1' — crystal clear for everyday viewers.`}",
   preset: "${ctx.preset}",
   themeColor: "${themeColorVal}",
   accentColor: "${accentColorVal}",
@@ -18473,7 +18745,7 @@ export const VideoConfig = {
   title: "${safeTitle}",
   description: "Bu videonun gerçek konusunu anlatan 2-3 cümlelik akıcı YouTube açıklaması + Kanal: ${ctx.channelName}${ctx.youtubeHandle ? ` (${ctx.youtubeHandle})` : ""} + konuya uygun hashtagler",
   tags: ["${safeTitle}", "${ctx.channelName}", "Bu videonun gerçek konusuna uygun 4-6 adet Türkçe YouTube etiketi"],
-  voiceText: "${ep ? ep.narration.replace(/"/g, '\\"') : `Yeni Kayıt 3 klon sesine uygun, sade, sürükleyici ve tam ~${targetDur} saniye sürecek (${minWords}-${maxWords} kelimelik) akıcı Türkçe seslendirme yaz.`}",
+  voiceText: "${ep ? ep.narration.replace(/"/g, '\\"') : `Yapildi 1 klon sesine uygun, sade, sürükleyici ve tam ~${targetDur} saniye sürecek (${minWords}-${maxWords} kelimelik) akıcı Türkçe seslendirme yaz.`}",
   preset: "${ctx.preset}",
   themeColor: "${themeColorVal}",
   accentColor: "${accentColorVal}",
@@ -19151,7 +19423,7 @@ async function handleCodeVideoRenderExecution({ skipImageGenIfPresent = false, s
       is_vertical: isPuppetComedyMode ? true : ctx.isVertical,
       fps: reqFps,
       duration_sec: ctx.targetDurationSec || (isPuppetComedyMode ? 40.0 : 60.0),
-      voice_clone_id: "vc_1792868444",
+      voice_clone_id: "vc_1796243800",
       series_folder: seriesOverride?.seriesFolder || undefined,
       series_title: seriesOverride?.seriesTitle || undefined,
       episode_number: seriesOverride?.episodeNumber || undefined,
@@ -19639,7 +19911,7 @@ async function handleCodeVideoBatchRun() {
     }
     showCodeVideoStatus(
       codeVideoBatchAbort
-        ? `⏹️ Toplu üretim durduruldu (${successCount}/${queue.length} tamamlandı).`
+        ? `⏹️ Toplu üretim durduruluyor / durduruldu (${successCount}/${queue.length} tamamlandı).`
         : `✅ Toplu üretim tamamlandı: ${successCount}/${queue.length} video başarıyla üretildi ve plan güncellendi!`,
       100
     );
@@ -19648,6 +19920,435 @@ async function handleCodeVideoBatchRun() {
     codeVideoBatchAbort = false;
     if (batchBtn) batchBtn.disabled = false;
     if (stopBtn) stopBtn.style.display = "none";
+  }
+}
+
+/* ============================================================================
+   GEMINI @SKILL -> KLASÖRDEN STICKMAN & 3D VİDEO STÜDYOSU (EKLENTİ KÖPRÜSÜ)
+   ============================================================================ */
+let skillStudioVoiceCatalog = { all: [], male: [], female: [], foreign_female: [] };
+let skillStudioSeriesCasts = [];
+let skillStudioInspectedProject = null;
+
+async function ensureCleanVoiceCatalogLoaded() {
+  const apiUrl = await getApiUrl();
+  const res = await fetchFromBackground(`${apiUrl}/api/voice-clones/catalog`, { method: "GET" });
+  if (res?.ok && res.data?.all) {
+    skillStudioVoiceCatalog = res.data;
+  }
+  return skillStudioVoiceCatalog;
+}
+
+async function loadChannelSeriesCastsForExtension() {
+  const sel = document.getElementById("code-skill-series-select");
+  if (!sel) return;
+  const ctx = getCodeVideoFormContext();
+  const chParam = ctx.isStandalone ? "" : `?channel_id=${encodeURIComponent(ctx.channelId)}`;
+  try {
+    const apiUrl = await getApiUrl();
+    const res = await fetchFromBackground(`${apiUrl}/api/series-casts${chParam}`, { method: "GET" });
+    skillStudioSeriesCasts = Array.isArray(res?.data?.series) ? res.data.series : [];
+  } catch (_) {
+    skillStudioSeriesCasts = [];
+  }
+  const prevVal = sel.value;
+  let html = `<option value="">🆕 Yeni Tekil Video veya Yeni Seri</option>`;
+  for (const s of skillStudioSeriesCasts) {
+    const cnt = Object.keys(s.voice_map || {}).length;
+    html += `<option value="${String(s.series_slug || "").replace(/"/g, "&quot;")}">🔒 ${s.series_title} (${cnt} karakter kilitli)</option>`;
+  }
+  sel.innerHTML = html;
+  if (prevVal && sel.querySelector(`option[value="${prevVal}"]`)) {
+    sel.value = prevVal;
+  }
+  updateSelectedSeriesPreview();
+}
+
+function updateSelectedSeriesPreview() {
+  const sel = document.getElementById("code-skill-series-select");
+  const prev = document.getElementById("code-skill-series-preview");
+  if (!sel || !prev) return;
+  const slug = sel.value || "";
+  const found = skillStudioSeriesCasts.find((s) => s.series_slug === slug);
+  if (!found) {
+    prev.style.display = "none";
+    prev.textContent = "";
+    return;
+  }
+  const pairs = Object.entries(found.voice_map || {}).map(([sp, cid]) => {
+    const cl = (skillStudioVoiceCatalog.all || []).find((c) => c.id === cid);
+    return `${sp} → ${cl ? cl.name : cid}`;
+  });
+  prev.style.display = "block";
+  prev.textContent = `Kilitli Ses Kadrosu (${found.episode_count || 1}. bölümden): ${pairs.join(" | ")}`;
+}
+
+async function handleCopySkillTemplate() {
+  try {
+    const apiUrl = await getApiUrl();
+    const res = await fetchFromBackground(`${apiUrl}/api/stickman-folder/skill-template`, { method: "GET" });
+    if (!res?.ok || !res.data?.content) throw new Error(res?.error || "Skill dokümanı alınamadı.");
+    await navigator.clipboard.writeText(res.data.content);
+    showCodeVideoStatus("📋 Güncellenmiş Evrensel 2D & 3D Gemini Skill dokümanı panoya kopyalandı!", 100);
+  } catch (err) {
+    showCodeVideoStatus("❌ Skill kopyalama hatası: " + err.message, 0, true, err.message);
+  }
+}
+
+function formatCleanVoiceCatalogForPrompt(catalog) {
+  const males = (catalog?.male || []).filter((c) => c.available).slice(0, 11)
+    .map((c) => `  - "${c.id}" (${c.name}): ${c.description || "TR erkek"}`).join("\n");
+  const females = (catalog?.female || []).filter((c) => c.available).map((c) => {
+    const tagNote = c.accent === "foreign_tr_en" ? " [YABANCI AKSANLI TR / EN]" : "";
+    return `  - "${c.id}" (${c.name}${tagNote}): ${c.description || "TR kadın"}`;
+  }).join("\n");
+  return `ERKEK KLON SESLER (Yalnızca erkek karakterler için kullan):\n${males || "  - vc_1796243800 (Yapildi 1)"}\nKADIN KLON SESLER (Yalnızca kadın karakterler için kullan):\n${females || "  - vc_1796157431 (kadin-1)"}`;
+}
+
+function buildSkillPromptForGemini(ctx) {
+  const rawSkill = (document.getElementById("code-skill-name-input")?.value || "Turkish Stickman Remotion Director").trim();
+  const skillTag = rawSkill.startsWith("@") ? rawSkill : `@"${rawSkill.replace(/"/g, "")}"`;
+  const dim = document.getElementById("code-skill-dimension-select")?.value || "2d";
+  const scope = document.getElementById("code-skill-scope-select")?.value || "single";
+  const seriesSlug = document.getElementById("code-skill-series-select")?.value || "";
+  const savedSeries = skillStudioSeriesCasts.find((s) => s.series_slug === seriesSlug) || null;
+  const dur = ctx.targetDurationSec || 60;
+  const langLabel = ctx.isEnglish ? "English (EN)" : "Türkçe (TR)";
+  const voiceBlock = formatCleanVoiceCatalogForPrompt(skillStudioVoiceCatalog);
+
+  let seriesBlock = "";
+  if (savedSeries) {
+    const castLines = Object.entries(savedSeries.voice_map || {})
+      .map(([sp, cid]) => `  - speaker "${sp}" -> suggestedVoiceId "${cid}"`).join("\n");
+    seriesBlock = `\nDEVAM EDEN SERİ: "${savedSeries.series_title}" (seriesSlug: "${savedSeries.series_slug}")\nAşağıdaki mevcut karakter ID'lerini ve seslerini AYNEN koru (yalnızca yeni karakter çıkarsa yeni klon seç):\n${castLines}\n`;
+  }
+
+  return `${skillTag}
+
+Aşağıdaki kanal ve teknik özelliklere göre **Klasörden Stickman Video** (remotion_folder_studio.py) ile doğrudan render edilecek eksiksiz Remotion proje paketini (.zip) üret:
+
+- Hedef Kanal: ${ctx.channelName} (Kategori: ${ctx.channelCategory}, Dil: ${langLabel})
+- Görsel Boyut / Motor: ${dim === "3d" ? "3D Three.js WebGL (@remotion/three, @react-three/fiber, frame-tabanlı deterministik animasyon)" : "2D Vektör / Articulated Cel-Shaded SVG (Mute Test uyumlu mekanlar + 3 katman derinlik)"}
+- Format & Süre: ${ctx.isVertical ? "9:16 Dikey (1080x1920, shorts_mode: true)" : "16:9 Yatay (1920x1080, shorts_mode: false)"} · ~${dur} saniye
+- Kapsam: ${scope === "season" ? "Çok Bölümlü Tam Sezon ZIP (episodes/ep01/, ep02/... + season_manifest.json)" : "Tek Video ZIP"}
+- Video Konusu / Başlık: "${ctx.topic}"${ctx.keywords ? `\n- Anahtar Kelimeler: ${ctx.keywords}` : ""}${ctx.notes ? `\n- Özel Yönerge: ${ctx.notes}` : ""}${seriesBlock}
+
+ZORUNLU TEKNİK SÖZLEŞME:
+1. \`src/timeline.json\` içine mutlaka \`"renderMode": "${dim}"\`, \`"series": { "isSeries": ${Boolean(savedSeries || scope === "season")}, ... }\` ve \`"characters": [{ "id": "...", "name": "...", "gender": "male"|"female", "accent": "tr_native"|"foreign_tr"|"en_native", "role": "...", "suggestedVoiceId": "..." }]\` ekle.
+2. Her sahnede \`speaker\`, \`speakerGender\` ("male"|"female"), \`text\`, \`audioFile\` ("audio/s1.wav"), \`durationSec\` ve gerçek sentezlenmiş 44.1kHz WAV \`sfxFile\` ("sfx/...") bulunsun.
+3. Klon ses önerilerini KESİNLİKLE cinsiyet eşleştirerek yalnızca aşağıdaki temiz listeden seç:
+${voiceBlock}
+
+Hazır olduğunda tüm dosyaları doğrula ve indirilebilir \`.zip\` arşivi olarak teslim et.`;
+}
+
+async function handleSendSkillPromptToGemini() {
+  const ctx = getCodeVideoFormContext();
+  if (!ctx.topic) {
+    showCodeVideoStatus("⚠️ Önce video konusunu yazın veya plandan seçin.", 0, true);
+    return;
+  }
+  await ensureCleanVoiceCatalogLoaded().catch(() => null);
+  const promptText = buildSkillPromptForGemini(ctx);
+  try {
+    showCodeVideoStatus("🚀 @Skill istemi Gemini'ye gönderiliyor...", 15);
+    const inputEl = await waitForGeminiInput();
+    if (!inputEl) {
+      showCodeVideoStatus("❌ Gemini metin kutusu bulunamadı.", 0, true);
+      return;
+    }
+    simulateTyping(inputEl, promptText);
+    await new Promise((r) => setTimeout(r, 500));
+    const turnsBefore = getTurnCount();
+    clickSendButton();
+    showCodeVideoStatus("⏳ Gemini @Skill projesini ve .ZIP paketini hazırlıyor...", 35);
+    await waitForGeminiGeneration(turnsBefore, { expectCodeBlock: false }).catch(() => null);
+    showCodeVideoStatus("✅ Gemini yanıtı tamamlandı! İndirilen .ZIP dosyası varsa '3 · Gemini Üretim Paketini Yakala' bölümünden alın.", 50);
+  } catch (err) {
+    showCodeVideoStatus("❌ Gemini istem hatası: " + err.message, 0, true, err.message);
+  }
+}
+
+async function handleIngestLatestGeminiZip() {
+  const ctx = getCodeVideoFormContext();
+  const seriesSlug = document.getElementById("code-skill-series-select")?.value || "";
+  try {
+    showCodeVideoStatus("📥 İndirilen son Gemini .ZIP paketi alınıyor...", 35);
+    let zipPath = "";
+    const dlInfo = await new Promise((resolve) => {
+      chrome.runtime.sendMessage({ type: "GET_LATEST_ZIP_DOWNLOAD" }, resolve);
+    }).catch(() => null);
+    if (dlInfo?.ok && dlInfo.item?.filename) {
+      zipPath = dlInfo.item.filename;
+    }
+    const apiUrl = await getApiUrl();
+    const res = await fetchFromBackground(`${apiUrl}/api/stickman-folder/ingest-latest-download`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        channel_id: ctx.isStandalone ? "" : ctx.channelId,
+        series_slug: seriesSlug,
+        zip_path: zipPath,
+      }),
+    });
+    if (!res?.ok || !res.data?.speakers) {
+      throw new Error(res?.error || "Gemini .ZIP paketi çözümlenemedi.");
+    }
+    applyInspectedSkillProject(res.data);
+  } catch (err) {
+    showCodeVideoStatus("❌ ZIP yakalama hatası: " + err.message, 0, true, err.message);
+  }
+}
+
+async function handleIngestSelectedZipFile(event) {
+  const file = event?.target?.files?.[0];
+  if (!file) return;
+  const ctx = getCodeVideoFormContext();
+  const seriesSlug = document.getElementById("code-skill-series-select")?.value || "";
+  try {
+    showCodeVideoStatus(`📁 "${file.name}" yükleniyor ve inceleniyor...`, 35);
+    const b64 = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(new Error("Dosya okunamadı."));
+      reader.readAsDataURL(file);
+    });
+    const apiUrl = await getApiUrl();
+    const res = await new Promise((resolve) => {
+      chrome.runtime.sendMessage(
+        {
+          type: "UPLOAD_ZIP_BASE64",
+          url: `${apiUrl}/api/stickman-folder/ingest-zip`,
+          base64: b64,
+          filename: file.name,
+          channelId: ctx.isStandalone ? "" : ctx.channelId,
+          seriesSlug,
+        },
+        resolve
+      );
+    });
+    if (!res?.ok || !res.data?.speakers) {
+      throw new Error(res?.error || "ZIP dosyası incelenemedi.");
+    }
+    applyInspectedSkillProject(res.data);
+  } catch (err) {
+    showCodeVideoStatus("❌ ZIP yükleme hatası: " + err.message, 0, true, err.message);
+  } finally {
+    event.target.value = "";
+  }
+}
+
+function extractInlineBundleFromLastTurn() {
+  const raw = (typeof getLastResponseText === "function" ? getLastResponseText() : "") || "";
+  const matches = [...raw.matchAll(/```(?:remotion-bundle-json|json)?\s*\r?\n([\s\S]*?)```/gi)];
+  for (let i = matches.length - 1; i >= 0; i--) {
+    try {
+      const parsed = JSON.parse(matches[i][1]);
+      if (parsed && typeof parsed === "object" && (parsed.files || parsed["package.json"] || parsed["src/timeline.json"])) {
+        return parsed.files && typeof parsed.files === "object" ? parsed.files : parsed;
+      }
+    } catch (_) {}
+  }
+  return null;
+}
+
+async function handleIngestInlineBundleFromGemini() {
+  const filesMap = extractInlineBundleFromLastTurn();
+  if (!filesMap) {
+    showCodeVideoStatus("⚠️ Son Gemini yanıtında remotion-bundle-json kod paketi bulunamadı. .ZIP olarak indirip 'Son Gemini .ZIP'ini Al' butonunu kullanın.", 0, true);
+    return;
+  }
+  const ctx = getCodeVideoFormContext();
+  const seriesSlug = document.getElementById("code-skill-series-select")?.value || "";
+  try {
+    showCodeVideoStatus("🧩 JSON kod paketi klasöre yazılıyor...", 35);
+    const apiUrl = await getApiUrl();
+    const res = await fetchFromBackground(`${apiUrl}/api/stickman-folder/ingest-bundle`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        files: filesMap,
+        label: ctx.topic || "gemini_bundle",
+        channel_id: ctx.isStandalone ? "" : ctx.channelId,
+        series_slug: seriesSlug,
+      }),
+    });
+    if (!res?.ok || !res.data?.speakers) {
+      throw new Error(res?.error || "Paket incelenemedi.");
+    }
+    applyInspectedSkillProject(res.data);
+  } catch (err) {
+    showCodeVideoStatus("❌ Paket yakalama hatası: " + err.message, 0, true, err.message);
+  }
+}
+
+function applyInspectedSkillProject(inspected) {
+  skillStudioInspectedProject = inspected;
+  const card = document.getElementById("code-skill-cast-card");
+  const badge = document.getElementById("code-skill-project-badge");
+  const titleInput = document.getElementById("code-skill-title-input");
+  const listEl = document.getElementById("code-skill-speakers-list");
+  const seriesChk = document.getElementById("code-skill-is-series-checkbox");
+  const seriesTitleInp = document.getElementById("code-skill-series-title-input");
+  const alertEl = document.getElementById("code-skill-zip-alert");
+  if (alertEl) alertEl.style.display = "none";
+  if (!card || !listEl) return;
+
+  card.style.display = "flex";
+  if (badge) {
+    const dimTag = inspected.render_engine === "3d" ? "3D Three.js" : "2D Vektör";
+    const modeTag = inspected.mode === "season" ? `${inspected.episode_count} Bölüm` : `${inspected.scene_count} Sahne`;
+    badge.textContent = `${dimTag} · ${modeTag}`;
+  }
+  if (titleInput) {
+    titleInput.value = inspected.metadata?.title || inspected.project_name || "";
+  }
+  if (seriesChk && seriesTitleInp) {
+    const hasSeries = Boolean(inspected.series?.is_series || inspected.series?.series_title);
+    seriesChk.checked = hasSeries;
+    seriesTitleInp.style.display = hasSeries ? "block" : "none";
+    seriesTitleInp.value = inspected.series?.series_title || "";
+  }
+
+  const allClones = (inspected.clones || skillStudioVoiceCatalog.all || []).filter((c) => c.available !== false);
+  listEl.innerHTML = "";
+
+  for (const sp of inspected.speakers || []) {
+    const gender = sp.gender === "female" ? "female" : "male";
+    const genderClones = allClones.filter((c) => c.gender === gender);
+    const pool = genderClones.length ? genderClones : allClones;
+    const lockedBadge = sp.locked_from_series
+      ? `<span style="font-size:9.5px; color:#34d399; background:rgba(16,185,129,0.16); padding:1px 6px; border-radius:999px;">🔒 Seri Sesi</span>`
+      : "";
+    const gBadge = gender === "female"
+      ? `<span style="font-size:9.5px; color:#f472b6;">♀ Kadın</span>`
+      : `<span style="font-size:9.5px; color:#38bdf8;">♂ Erkek</span>`;
+
+    const row = document.createElement("div");
+    row.style.cssText = "background:#0f172a; border:1px solid #1e293b; border-radius:8px; padding:7px 8px; display:flex; flex-direction:column; gap:5px;";
+    const optsHtml = pool.map((c) => {
+      const sel = c.id === sp.suggested_clone_id ? "selected" : "";
+      const tag = c.accent === "foreign_tr_en" ? " [Yabancı Aksan]" : "";
+      const rec = c.id === sp.suggested_clone_id ? " ★" : "";
+      return `<option value="${c.id}" ${sel}>${c.name}${tag}${rec}</option>`;
+    }).join("");
+
+    row.innerHTML = `
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+        <div style="display:flex; align-items:center; gap:6px;">
+          <strong style="font-size:11.5px; color:#f8fafc;">${sp.display_name || sp.name}</strong>
+          ${gBadge} ${lockedBadge}
+          <span style="font-size:10px; color:#64748b;">(${sp.scene_count} sahne)</span>
+        </div>
+        <label style="display:flex; align-items:center; gap:3px; font-size:9.5px; color:#94a3b8; cursor:pointer;">
+          <input type="checkbox" class="skill-show-all-voices" data-speaker="${sp.name}" /> Tüm sesler
+        </label>
+      </div>
+      <div style="display:flex; gap:5px; align-items:center;">
+        <select class="skill-speaker-voice-select" data-speaker="${sp.name}" style="flex:1; background:#1e293b; border:1px solid #334155; color:#f8fafc; padding:5px 7px; border-radius:6px; font-size:11.5px;">
+          ${optsHtml}
+        </select>
+        <button type="button" class="skill-preview-voice-btn" data-speaker="${sp.name}" title="Örnek Sesi Dinle" style="background:#1e293b; border:1px solid #334155; color:#38bdf8; padding:4px 8px; border-radius:6px; font-size:11px; cursor:pointer;">▶</button>
+      </div>
+    `;
+    listEl.appendChild(row);
+  }
+
+  listEl.querySelectorAll(".skill-show-all-voices").forEach((chk) => {
+    chk.addEventListener("change", (e) => {
+      const spName = e.target.getAttribute("data-speaker");
+      const spObj = (inspected.speakers || []).find((s) => s.name === spName);
+      const selEl = listEl.querySelector(`.skill-speaker-voice-select[data-speaker="${CSS.escape(spName)}"]`);
+      if (!selEl) return;
+      const curVal = selEl.value;
+      const list = e.target.checked
+        ? allClones
+        : allClones.filter((c) => c.gender === (spObj?.gender === "female" ? "female" : "male"));
+      selEl.innerHTML = list.map((c) => `<option value="${c.id}" ${c.id === curVal ? "selected" : ""}>${c.name}</option>`).join("");
+    });
+  });
+
+  listEl.querySelectorAll(".skill-preview-voice-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const spName = btn.getAttribute("data-speaker");
+      const selEl = listEl.querySelector(`.skill-speaker-voice-select[data-speaker="${CSS.escape(spName)}"]`);
+      const cid = selEl?.value;
+      if (!cid) return;
+      const apiUrl = await getApiUrl();
+      const audio = new Audio(`${apiUrl}/api/voice-clones/${encodeURIComponent(cid)}/preview`);
+      audio.play().catch(() => {});
+    });
+  });
+
+  showCodeVideoStatus(`✅ Proje hazır (${inspected.speakers?.length || 0} karakter). Sesleri kontrol edip Üret'e basın.`, 60);
+}
+
+async function handleStartSkillFolderRender() {
+  if (!skillStudioInspectedProject) {
+    showCodeVideoStatus("⚠️ Önce bir Gemini .ZIP veya JSON paketi yakalayın.", 0, true);
+    return;
+  }
+  const ctx = getCodeVideoFormContext();
+  if (ctx.isStandalone) {
+    showCodeVideoStatus("⚠️ Klasörden Video üretimi için yukarıdan gerçek bir hedef kanal seçin.", 0, true);
+    return;
+  }
+  const voiceMap = {};
+  document.querySelectorAll(".skill-speaker-voice-select").forEach((sel) => {
+    const sp = sel.getAttribute("data-speaker");
+    if (sp && sel.value) voiceMap[sp] = sel.value;
+  });
+  const missingSp = (skillStudioInspectedProject.speakers || []).find((s) => !voiceMap[s.name]);
+  if (missingSp) {
+    showCodeVideoStatus(`⚠️ "${missingSp.name}" karakteri için klon ses seçin.`, 0, true);
+    return;
+  }
+
+  const renderTarget = document.getElementById("code-skill-render-target")?.value || "local";
+  const saveSeries = Boolean(document.getElementById("code-skill-is-series-checkbox")?.checked);
+  const seriesTitle = (document.getElementById("code-skill-series-title-input")?.value || "").trim();
+  const seriesSlug = skillStudioInspectedProject.series?.series_slug || "";
+  const title = (document.getElementById("code-skill-title-input")?.value || "").trim() || skillStudioInspectedProject.project_name || "Video";
+
+  const characterMeta = {};
+  for (const sp of skillStudioInspectedProject.speakers || []) {
+    characterMeta[sp.name] = { name: sp.display_name || sp.name, gender: sp.gender, accent: sp.accent || "tr_native" };
+  }
+
+  try {
+    const apiUrl = await getApiUrl();
+    showCodeVideoStatus(`🎬 ${renderTarget === "vps" ? "VPS Sunucuda" : "Yerel Mac'te"} seslendirme + Remotion derleme başlatılıyor...`, 10);
+    const res = await fetchFromBackground(`${apiUrl}/api/stickman-folder/render`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        project_dir: skillStudioInspectedProject.project_dir,
+        channel_id: ctx.channelId,
+        voice_map: voiceMap,
+        title,
+        description: skillStudioInspectedProject.metadata?.description || "",
+        tags: skillStudioInspectedProject.metadata?.tags || [],
+        language: ctx.targetLangCode || "tr",
+        render_target: renderTarget,
+        series_slug: seriesSlug,
+        series_title: seriesTitle || title,
+        save_series_cast: saveSeries,
+        character_meta: characterMeta,
+        is_season: skillStudioInspectedProject.mode === "season",
+      }),
+    });
+    if (!res?.ok || !res.data?.exec_id) {
+      throw new Error(res?.error || "Render başlatılamadı.");
+    }
+    if (saveSeries) {
+      await loadChannelSeriesCastsForExtension().catch(() => null);
+    }
+    const finalState = await pollCodeVideoJobUntilDone(apiUrl, res.data.exec_id);
+    if (finalState?.status === "success") {
+      await showCodeVideoResult(finalState.video_path || finalState.result?.video_path, apiUrl);
+    }
+  } catch (err) {
+    showCodeVideoStatus("❌ Render hatası: " + err.message, 0, true, err.message);
   }
 }
 

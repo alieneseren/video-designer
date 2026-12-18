@@ -114,6 +114,108 @@ def _synth_procedural_bgm(n_samples: int, style: str = "modern") -> np.ndarray:
     return out
 
 
+def _synth_leitmotif_phrase(motif: str, duration_sec: float, sr: int = SR) -> np.ndarray:
+    """
+    Synthesizes an operatic/thematic musical leitmotif phrase using pure NumPy/SciPy.
+    Supports: tension_ostinato, betrayal_minor, hero_essence, relief_warm,
+    comic_mischief, military_brass, mystery_drone.
+    """
+    dur = max(0.4, min(12.0, float(duration_sec or 3.0)))
+    n = max(1, int(round(dur * sr)))
+    tt = np.arange(n, dtype=np.float32) / float(sr)
+    out = np.zeros(n, dtype=np.float32)
+    m = (motif or "tension_ostinato").lower().strip()
+
+    if m == "betrayal_minor":
+        # Falling Hicaz/harmonic minor phrase + dark sub drone
+        notes = [392.0, 349.23, 311.13, 277.18, 246.94, 220.0]
+        step = dur / len(notes)
+        for i, freq in enumerate(notes):
+            t0 = i * step
+            nn = min(n - int(t0 * sr), int(max(0.25, step * 1.45) * sr))
+            if nn <= 4:
+                continue
+            tl = np.arange(nn, dtype=np.float32) / float(sr)
+            sig = (np.sin(2 * np.pi * freq * tl) * 0.65 + np.sin(2 * np.pi * freq * 0.5 * tl) * 0.35) * _env_ad(nn, 0.02, max(0.08, nn / sr - 0.03))
+            _put_mix(out, t0, sig, 0.5)
+        out += np.sin(2 * np.pi * 110.0 * tt) * 0.25
+    elif m == "hero_essence":
+        # Ascending major fifths resolve
+        notes = [220.0, 277.18, 329.63, 440.0, 554.37]
+        step = dur / len(notes)
+        for i, freq in enumerate(notes):
+            t0 = i * step
+            nn = min(n - int(t0 * sr), int(max(0.35, step * 1.6) * sr))
+            if nn <= 4:
+                continue
+            tl = np.arange(nn, dtype=np.float32) / float(sr)
+            sig = (np.sin(2 * np.pi * freq * tl) * 0.6 + np.sin(2 * np.pi * freq * 1.5 * tl) * 0.22) * _env_ad(nn, 0.025, max(0.1, nn / sr - 0.04))
+            _put_mix(out, t0, sig, 0.52)
+    elif m == "relief_warm":
+        # Warm sustained suspended -> major pad (catharsis)
+        freqs = [196.0, 246.94, 293.66, 392.0]
+        for freq in freqs:
+            out += np.sin(2 * np.pi * freq * tt) * 0.22
+    elif m == "comic_mischief":
+        # Snappy staccato pizzicato bounce
+        notes = [329.63, 392.0, 349.23, 440.0, 392.0, 523.25]
+        step = dur / len(notes)
+        for i, freq in enumerate(notes):
+            t0 = i * step
+            nn = min(n - int(t0 * sr), int(0.22 * sr))
+            if nn <= 4:
+                continue
+            tl = np.arange(nn, dtype=np.float32) / float(sr)
+            sig = (np.sin(2 * np.pi * freq * tl) * 0.7 + np.sin(2 * np.pi * freq * 2.0 * tl) * 0.3) * _env_ad(nn, 0.004, 0.14)
+            _put_mix(out, t0, sig, 0.65)
+    elif m == "military_brass":
+        # Low filtered sawtooth tactical fifth motif
+        notes = [110.0, 110.0, 164.81, 146.83]
+        step = dur / len(notes)
+        for i, freq in enumerate(notes):
+            t0 = i * step
+            nn = min(n - int(t0 * sr), int(max(0.28, step * 1.2) * sr))
+            if nn <= 4:
+                continue
+            tl = np.arange(nn, dtype=np.float32) / float(sr)
+            raw_saw = (
+                np.sin(2 * np.pi * freq * tl) * 0.55
+                + np.sin(2 * np.pi * freq * 2.0 * tl) * 0.28
+                + np.sin(2 * np.pi * freq * 3.0 * tl) * 0.14
+            )
+            sig = _band_pass(raw_saw.astype(np.float32), 80.0, 950.0) * _env_ad(nn, 0.018, max(0.08, nn / sr - 0.025))
+            _put_mix(out, t0, sig, 0.7)
+    elif m == "mystery_drone":
+        # Shimmering fifth + minor 9th glassy drone
+        out = (
+            np.sin(2 * np.pi * 130.81 * tt) * 0.42
+            + np.sin(2 * np.pi * 196.0 * tt) * 0.30
+            + np.sin(2 * np.pi * 277.18 * tt) * 0.14
+        ).astype(np.float32)
+    else:
+        # tension_ostinato: rhythmic minor pulse
+        notes = [146.83, 174.61, 146.83, 220.0, 146.83, 207.65]
+        step = dur / len(notes)
+        for i, freq in enumerate(notes):
+            t0 = i * step
+            nn = min(n - int(t0 * sr), int(max(0.18, step * 0.95) * sr))
+            if nn <= 4:
+                continue
+            tl = np.arange(nn, dtype=np.float32) / float(sr)
+            sig = (np.sin(2 * np.pi * freq * tl) * 0.72 + np.sin(2 * np.pi * freq * 2.0 * tl) * 0.22) * _env_ad(nn, 0.008, max(0.06, nn / sr - 0.015))
+            _put_mix(out, t0, sig, 0.62)
+
+    fade_n = max(4, min(n // 4, int(0.18 * sr)))
+    env = np.ones(n, dtype=np.float32)
+    env[:fade_n] = np.linspace(0.0, 1.0, fade_n, dtype=np.float32)
+    env[-fade_n:] = np.linspace(1.0, 0.0, fade_n, dtype=np.float32)
+    out = out * env
+    pk = float(np.abs(out).max()) if n > 0 else 0.0
+    if pk > 1e-6:
+        out = out / pk * 0.85
+    return out.astype(np.float32)
+
+
 def mix_story_audio(
     voice_wav: Path,
     cues: List[Dict[str, Any]],
@@ -124,6 +226,7 @@ def mix_story_audio(
     music_style: str = "modern",
     ambience_source_path: Optional[Path] = None,
     words: Optional[List[Dict[str, Any]]] = None,
+    leitmotif_cues: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
     Mixes voice_wav + BGM (ducked during active speech) + optional scene ambience bed + cues SFX -> -14 LUFS 48kHz stereo out_mix_wav.
@@ -261,7 +364,28 @@ def mix_story_audio(
         _put_mix(sfx, t0, norm_clip, 1.0)
         placed_sfx += 1
 
-    mix = voice + music + ambience + sfx
+    # Leitmotif stem layer (operatic pre-notification motifs ducked cleanly behind voice)
+    leitmotif_bus = np.zeros(n_samples, dtype=np.float32)
+    placed_leitmotifs = 0
+    if leitmotif_cues and lvl != "off":
+        for lc in leitmotif_cues:
+            if not isinstance(lc, dict):
+                continue
+            motif_name = str(lc.get("motif") or "tension_ostinato")
+            if lc.get("start_sec") is not None:
+                t_start = max(0.0, float(lc.get("start_sec", 0.0)))
+            else:
+                t_start = max(0.0, float(lc.get("trigger_sec", 0.0)) - float(lc.get("preroll_sec", 1.5)))
+            lc_dur = max(0.5, float(lc.get("duration_sec", 3.0)))
+            lc_int = max(0.1, min(1.0, float(lc.get("intensity", 0.65))))
+            phrase = _synth_leitmotif_phrase(motif_name, lc_dur, sr=SR)
+            p_rms = max(1e-5, _rms(phrase))
+            scaled = phrase * (v_rms / p_rms) * (10.0 ** (-19.5 / 20.0)) * lc_int
+            _put_mix(leitmotif_bus, t_start, scaled, 1.0)
+            placed_leitmotifs += 1
+        leitmotif_bus *= duck
+
+    mix = voice + music + ambience + leitmotif_bus + sfx
     fade = np.ones(n_samples, dtype=np.float32)
     fl = min(n_samples // 4, int(0.25 * SR))
     if fl > 1:
@@ -309,6 +433,7 @@ def mix_story_audio(
         "mix_wav": str(out_mix_wav),
         "duration_sec": round(n_samples / float(SR), 3),
         "sfx_count": placed_sfx,
+        "leitmotif_count": placed_leitmotifs,
         "bgm_level": lvl,
         "ambience_used": ambience_used,
     }

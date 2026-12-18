@@ -53,6 +53,7 @@ assets/quarantine/
 
 # Extra virtual environments & vendored repos
 .venv_*/
+.venv-*/
 vendor/
 
 # Project-generated media, caches, and 3D assets
@@ -62,6 +63,9 @@ assets/ardy_motion_cache/
 assets/blender_city/
 assets/characters/
 assets/story_hosts/
+assets/kara_saat_3d/
+assets/klon_akil_3d/
+assets/klon_akil_3d_demos/
 src/stickman_engine/motion_cache/
 src/stickman_engine/motion_render_cache/
 *.blend
@@ -72,4 +76,6 @@ experiments/
 oguzhan-askeriye-kantin-vrak-v2/
 UserGeneratedScene
 docs/plan_*
+src/threejs-skills/
+.category-lock/
 

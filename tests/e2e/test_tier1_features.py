@@ -1449,28 +1449,28 @@ class TestFeature25StoryWorkshopToMaterialsPipelineBridge(E2ETestCase):
 # ============================================================================
 
 class TestFeature26RemoteVPSServerCodeSync(E2ETestCase):
-    """F26: Deploy updated codebase via rsync to /home/ubuntu/yt-remote-worker/ on 132.226.187.103."""
+    """F26: Deploy updated codebase via rsync to /home/ubuntu/yt-remote-worker/ on 203.0.113.10."""
 
     def test_f26_remote_vps_host_and_target_path_spec(self):
-        """Verifies remote target configuration: host 132.226.187.103, user ubuntu, path /home/ubuntu/yt-remote-worker/."""
+        """Verifies remote target configuration: host 203.0.113.10, user ubuntu, path /home/ubuntu/yt-remote-worker/."""
         config = {
-            "host": "132.226.187.103",
+            "host": "203.0.113.10",
             "user": "ubuntu",
             "target_dir": "/home/ubuntu/yt-remote-worker/",
         }
-        self.assertEqual(config["host"], "132.226.187.103")
+        self.assertEqual(config["host"], "203.0.113.10")
         self.assertEqual(config["user"], "ubuntu")
         self.assertEqual(config["target_dir"], "/home/ubuntu/yt-remote-worker/")
 
     def test_f26_remote_vps_ssh_key_path(self):
         """Verifies SSH identity key configuration string."""
-        ssh_key = "/Users/alienes/new_affilate/ssh-key-2026-09-02 (1).key"
+        ssh_key = "/path/to/ssh-key-example.key"
         self.assertIn("ssh-key", ssh_key)
         self.assertTrue(ssh_key.endswith(".key"))
 
     def test_f26_remote_sync_rsync_command_generation(self):
         """Verifies rsync command string syntax and exclusion flags."""
-        host = "132.226.187.103"
+        host = "203.0.113.10"
         user = "ubuntu"
         target_dir = "/home/ubuntu/yt-remote-worker/"
         cmd = f"rsync -avz --exclude='.git' --exclude='node_modules' --exclude='__pycache__' ./ {user}@{host}:{target_dir}"
@@ -1542,7 +1542,7 @@ class TestFeature27RemoteVPSLiveExecutionVerification(E2ETestCase):
     def test_f27_remote_result_payload_schema(self):
         """Verifies structured result payload schema from remote runner."""
         result = {
-            "host": "132.226.187.103",
+            "host": "203.0.113.10",
             "command": "yt-dlp --version",
             "exit_code": 0,
             "output": "2026.11.18",

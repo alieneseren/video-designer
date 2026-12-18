@@ -53,14 +53,18 @@ async def request_validation_exception_handler(request: Request, exc: RequestVal
     errs = exc.errors()
     logger.warning(f"[422 VALIDATION] {request.method} {request.url.path} -> {errs[:5]}")
     if request.url.path == "/api/stickman-folder/render":
+        field_names = {
+            "project_dir": "proje klasörü",
+            "channel_id": "kanal seçimi",
+            "voice_map": "klon ses seçimi",
+            "title": "video başlığı",
+            "description": "açıklama",
+            "tags": "etiketler",
+        }
         missing_fields = {
             str(error.get("loc", ())[-1])
             for error in errs
             if error.get("type") == "missing" and error.get("loc")
-        }
-        field_names = {
-            "channel_id": "kanal seçimi",
-            "title": "video başlığı",
         }
         missing_labels = [field_names.get(field, field) for field in sorted(missing_fields)]
         if missing_labels:
@@ -69,7 +73,24 @@ async def request_validation_exception_handler(request: Request, exc: RequestVal
                 "Dashboard'u Cmd+Shift+R ile yenileyin; kanalı seçip başlığı kontrol ettikten sonra tekrar deneyin."
             )
         else:
-            detail = "Üretim formundaki bilgiler geçersiz. Alanları kontrol edip tekrar deneyin."
+            reasons: list[str] = []
+            for error in errs:
+                loc = error.get("loc") or ()
+                field_key = str(loc[-1]) if loc else ""
+                label = field_names.get(field_key, field_key or "form alanı")
+                etype = str(error.get("type") or "")
+                ctx = error.get("ctx") or {}
+                if etype == "string_too_long":
+                    limit = ctx.get("max_length") or (100 if field_key == "title" else 5000)
+                    reasons.append(f"{label} en fazla {limit} karakter olabilir")
+                elif etype == "string_too_short":
+                    reasons.append(f"{label} boş bırakılamaz")
+                elif etype == "too_long":
+                    limit = ctx.get("max_length") or 30
+                    reasons.append(f"{label} en fazla {limit} öğe içerebilir")
+                else:
+                    reasons.append(f"{label}: {error.get('msg') or 'geçersiz değer'}")
+            detail = "Üretim formundaki bilgiler geçersiz: " + "; ".join(dict.fromkeys(reasons)) + "."
         return JSONResponse(status_code=422, content={"detail": detail, "errors": errs})
     return JSONResponse(status_code=422, content={"detail": errs})
 
@@ -263,6 +284,8 @@ from routers import (
     outputs_router,
     video_patch_router,
     procedural_video_router,
+    simulation_film_router,
+    channel_pulse_router,
 )
 
 app.include_router(settings_router)
@@ -272,6 +295,8 @@ app.include_router(browser_router)
 app.include_router(outputs_router)
 app.include_router(video_patch_router)
 app.include_router(procedural_video_router)
+app.include_router(simulation_film_router)
+app.include_router(channel_pulse_router)
 
 
 
@@ -418,10 +443,18 @@ class TestVoiceCloneRequest(BaseModel):
     lang: Optional[str] = "tr"
     pitch: Optional[int] = 0
     formant: Optional[float] = 1.0
+    emotion: Optional[str] = None
+    instruct: Optional[str] = None
+    tts_engine: Optional[str] = None
 
 @app.get("/api/voice-clones")
 def get_voice_clones():
     from voice_clone_manager import VoiceCloneManager
+    try:
+        from voxcpm2_generator import VoxCPM2AudioGenerator, get_emotion_presets_for_ui
+    except ImportError:
+        from src.voxcpm2_generator import VoxCPM2AudioGenerator, get_emotion_presets_for_ui
+
     mgr = VoiceCloneManager()
     active_clone = mgr.get_active_clone()
     clones = mgr.list_clones()
@@ -431,7 +464,10 @@ def get_voice_clones():
     return {
         "clones": clones,
         "active_id": active_clone.get("id") if active_clone else "",
-        "device": mgr.get_device()
+        "device": mgr.get_device(),
+        "tts_engine": settings_mgr.get("tts_engine", "chatterbox"),
+        "voxcpm2_available": VoxCPM2AudioGenerator.is_available(),
+        "emotions": get_emotion_presets_for_ui(),
     }
 
 @app.post("/api/voice-clones/upload")
@@ -490,14 +526,15 @@ def activate_voice_clone(clone_id: str):
         raise HTTPException(status_code=404, detail="Ses profili aktif edilemedi")
 
     voice_path = found.get("voice_pt_path") or found.get("voice_wav_path") or ""
+    target_engine = mgr._resolve_clone_tts_engine()
     settings_mgr.update({
-        "tts_engine": "chatterbox",
+        "tts_engine": target_engine,
         "chatterbox_voice": str(voice_path),
         "active_voice_clone_id": clone_id,
         "rvc_pth_path": str(found.get("rvc_pth_path") or ""),
         "rvc_index_path": str(found.get("rvc_index_path") or "")
     })
-    return {"success": True, "active_id": clone_id}
+    return {"success": True, "active_id": clone_id, "tts_engine": target_engine}
 
 @app.delete("/api/voice-clones/{clone_id}")
 def delete_voice_clone(clone_id: str):
@@ -526,7 +563,10 @@ def test_voice_clone(clone_id: str, req: TestVoiceCloneRequest):
         req.text,
         req.lang or "tr",
         pitch=req.pitch or 0,
-        formant=req.formant if req.formant is not None else 1.0
+        formant=req.formant if req.formant is not None else 1.0,
+        emotion=req.emotion,
+        instruct=req.instruct,
+        tts_engine=req.tts_engine,
     )
     if not audio_path or not os.path.exists(audio_path):
         raise HTTPException(status_code=500, detail="Test sesi sentezlenemedi")
@@ -920,12 +960,22 @@ def _slice_narrative_video_to_shorts(
     exec_id: str,
     plan_id: str,
     planner,
-    total_dur: float
+    total_dur: float,
+    force_regenerate: bool = True,
+    lang_hint: str = "auto",
 ) -> bool:
     import subprocess
     import shutil
     import os
     from PIL import Image, ImageDraw, ImageFont
+    from modules.semantic_shorts_slicer import (
+        extract_word_transcript,
+        words_from_transcription_segments,
+        detect_silences,
+        detect_scene_cuts,
+        build_sentence_units,
+        select_semantic_shorts,
+    )
 
     final_mp4 = video_folder / "final.mp4"
     if not final_mp4.exists():
@@ -949,59 +999,98 @@ def _slice_narrative_video_to_shorts(
     ffmpeg_bin = get_best_ffmpeg()
 
     base_title = (original_data.get("title", "") or "Video").split(" | ")[0].strip()
-    tags = original_data.get("tags") or ["Shorts", "Viral"]
+    tags = list(original_data.get("tags") or ["Shorts", "Viral"])
     if "Shorts" not in tags:
         tags.insert(0, "Shorts")
 
-    lang = channel_config.get("language", "tr")
+    lang_cfg = str(channel_config.get("language") or "tr").lower().strip()
+    lang = lang_hint if lang_hint in ("tr", "en") else (lang_cfg if lang_cfg in ("tr", "en") else "tr")
     ch_name = channel_config.get("name") or channel_id
 
-    # 1. Altyazı veya konuşma transcript verisini yükle / otomatik çıkar
+    if exec_id and exec_id in executions:
+        executions[exec_id]["message"] = "Konuşma zaman damgaları, sessizlikler ve sahne geçişleri analiz ediliyor..."
+
+    # 1. Kelime düzeyinde deşifre (varsa önbellekten, yoksa faster-whisper "small" ile)
     transcript_file = video_folder / "transcription.json"
-    segments = []
+    segments: List[Dict[str, Any]] = []
+    words: List[Dict[str, Any]] = []
     if transcript_file.exists():
         try:
-            segments = json.loads(transcript_file.read_text(encoding="utf-8"))
+            loaded = json.loads(transcript_file.read_text(encoding="utf-8"))
+            if isinstance(loaded, list):
+                segments = loaded
+                words = words_from_transcription_segments(segments)
         except Exception:
             segments = []
+            words = []
 
-    if not segments:
+    if not words:
+        words, detected_lang = extract_word_transcript(final_mp4, lang_hint=lang_hint, ffmpeg_bin=ffmpeg_bin)
+        if lang_hint == "auto" and detected_lang in ("tr", "en"):
+            lang = detected_lang
+
+    # 2. Akustik sessizlik ve görsel sahne geçişi tespiti + tam cümle birimleri
+    silences = detect_silences(final_mp4, ffmpeg_bin=ffmpeg_bin)
+    scene_cuts = detect_scene_cuts(final_mp4, ffmpeg_bin=ffmpeg_bin)
+    sentences = build_sentence_units(words, silences=silences)
+
+    # Eğer transcription.json yoksa sonraki çalışmalar için kaydet
+    if sentences and not transcript_file.exists():
         try:
-            from faster_whisper import WhisperModel
-            audio_tmp = video_folder / "_temp_shorts_audio.wav"
-            cmd_ext = [ffmpeg_bin, "-y", "-i", str(final_mp4), "-vn", "-ar", "16000", "-ac", "1", str(audio_tmp)]
-            subprocess.run(cmd_ext, capture_output=True, timeout=60)
-            if audio_tmp.exists() and audio_tmp.stat().st_size > 1000:
-                w_model = WhisperModel("base", device="cpu", compute_type="int8")
-                w_segs, _ = w_model.transcribe(str(audio_tmp), word_timestamps=True, language=lang if lang in ["tr", "en"] else None)
-                parsed_segs = []
-                for s in w_segs:
-                    w_list = []
-                    if s.words:
-                        for w in s.words:
-                            w_list.append({"word": w.word, "start": w.start, "end": w.end})
-                    parsed_segs.append({
-                        "start": s.start,
-                        "end": s.end,
-                        "text": s.text.strip(),
-                        "words": w_list
-                    })
-                if parsed_segs:
-                    segments = parsed_segs
-                    transcript_file.write_text(json.dumps(segments, ensure_ascii=False, indent=2), encoding="utf-8")
+            transcript_file.write_text(
+                json.dumps(
+                    [{"start": s["start"], "end": s["end"], "text": s["text"], "words": s["words"]} for s in sentences],
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+    if sentences and not segments:
+        segments = [{"start": s["start"], "end": s["end"], "text": s["text"], "words": s["words"]} for s in sentences]
+
+    if exec_id and exec_id in executions:
+        executions[exec_id]["message"] = f"AI anlamsal klip seçimi yapılıyor ({len(sentences)} cümle analiz edildi)..."
+
+    # 3. Anlamsal Shorts seçimi (Gemini LLM + Deterministik tam-cümle yedeği)
+    gemini_key = settings_mgr.get("gemini_api_key") or os.environ.get("GEMINI_API_KEY", "")
+    selected_clips = select_semantic_shorts(
+        sentences=sentences,
+        total_dur=total_dur,
+        count=count,
+        lang=lang,
+        video_title=base_title,
+        silences=silences,
+        scene_cuts=scene_cuts,
+        llm_api_key=gemini_key,
+        use_llm=True,
+    )
+
+    if force_regenerate:
+        # Eski anlamsız / bayat shorts klasörlerini ve manifesti temizle
+        for old_sub in list(video_folder.iterdir()):
+            if old_sub.is_dir() and old_sub.name.startswith("shorts_"):
                 try:
-                    audio_tmp.unlink()
+                    shutil.rmtree(old_sub)
                 except Exception:
                     pass
-        except Exception as whisper_err:
-            print(f"[AUTO-SHORTS] Otomatik deşifre uyarısı: {whisper_err}")
+        old_final_dir = video_folder / "shorts_final"
+        if old_final_dir.exists():
+            try:
+                shutil.rmtree(old_final_dir)
+            except Exception:
+                pass
+        for stale_m in (video_folder / "shorts_manifest.json",):
+            if stale_m.exists():
+                try:
+                    stale_m.unlink()
+                except Exception:
+                    pass
 
     SW, SH = 1080, 1920
     panel_w, panel_h = 1080, 608
     panel_y = (SH - panel_h) // 2
-
-    # Shorts hedef süresi (45 - 55 sn)
-    target_seg_dur = min(54.0, max(35.0, (total_dur / max(1, count)) * 0.85))
 
     def make_title_overlay(tag: str, title: str, subtitle: str, out_path: Path):
         height = 240
@@ -1056,7 +1145,6 @@ def _slice_narrative_video_to_shorts(
             "",
             "[V4+ Styles]",
             "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-            # Mobil ekranlar için büyük sarı altyazı: &H0000FFFF (Sarı), 64px, Kalın, 5.0 siyah kontur, MarginV=520
             "Style: ShortsYellow,Arial,64,&H0000FFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,5.0,2.5,2,80,80,520,1",
             "",
             "[Events]",
@@ -1076,15 +1164,15 @@ def _slice_narrative_video_to_shorts(
         end_offset = start_offset + duration
 
         for seg in segs:
-            words = seg.get("words", [])
-            if words:
+            seg_words = seg.get("words", [])
+            if seg_words:
                 chunk_words = []
                 chunk_start = None
                 chunk_end = None
 
-                for w in words:
-                    w_start = w.get("start", 0.0)
-                    w_end = w.get("end", 0.0)
+                for w in seg_words:
+                    w_start = float(w.get("start", 0.0))
+                    w_end = float(w.get("end", 0.0))
 
                     if w_end < start_offset or w_start > end_offset:
                         continue
@@ -1118,10 +1206,9 @@ def _slice_narrative_video_to_shorts(
                     rel_end = fmt_ts(chunk_end or (chunk_start + 0.8))
                     text_clean = " ".join(chunk_words).upper()
                     ass_lines.append(f"Dialogue: 0,{rel_start},{rel_end},ShortsYellow,,0,0,0,,{text_clean}")
-
             else:
-                seg_s = seg.get("start", 0.0)
-                seg_e = seg.get("end", 0.0)
+                seg_s = float(seg.get("start", 0.0))
+                seg_e = float(seg.get("end", 0.0))
                 if seg_e < start_offset or seg_s > end_offset:
                     continue
                 rel_start = fmt_ts(max(0.0, seg_s - start_offset))
@@ -1141,57 +1228,42 @@ def _slice_narrative_video_to_shorts(
                  "-of", "default=noprint_wrappers=1:nokey=1", str(v_file)],
                 timeout=5
             ).decode().strip()
-            return float(dur_out) >= 15.0
+            return float(dur_out) >= 6.0
         except Exception:
             return False
 
     success_count = 0
-    part_labels_tr = ["Giriş ve Başlangıç", "Gelişme ve Kriz", "Doruk Noktası", "Final ve Sonuç"]
-    part_labels_en = ["Opening & Setup", "Rising Action", "Climax & Crisis", "Finale & Aftermath"]
-    part_labels = part_labels_tr if lang == "tr" else part_labels_en
+    manifest_clips: List[Dict[str, Any]] = []
+    shorts_final_dir = video_folder / "shorts_final"
+    shorts_final_dir.mkdir(parents=True, exist_ok=True)
+    n_clips = max(1, len(selected_clips))
 
-    for i in range(1, count + 1):
+    for clip in selected_clips:
+        i = int(clip["index"])
         target_shorts_dir = video_folder / f"shorts_{i}"
         target_shorts_dir.mkdir(parents=True, exist_ok=True)
         shorts_final = target_shorts_dir / "final.mp4"
         overlay_png = target_shorts_dir / "title_overlay.png"
         subs_ass = target_shorts_dir / "shorts_subs.ass"
 
-        if is_valid_short_video(shorts_final) and (target_shorts_dir / "metadata.json").exists() and subs_ass.exists():
+        if (not force_regenerate) and is_valid_short_video(shorts_final) and (target_shorts_dir / "metadata.json").exists() and subs_ass.exists():
             print(f"[AUTO-SHORTS] shorts_{i} zaten geçerli ve mevcut ({shorts_final}). Atlanıyor.")
             success_count += 1
             continue
 
+        actual_start = float(clip["start"])
+        actual_dur = float(clip["duration"])
+        hook_title = str(clip["hook_title"]).strip()
+        snippet = str(clip.get("snippet") or "").strip() or hook_title
+        viral_score = int(clip.get("viral_score") or 82)
+        summary = str(clip.get("summary") or snippet[:90]).strip()
+        reason = str(clip.get("reason") or "").strip()
+
         if exec_id and exec_id in executions:
-            executions[exec_id]["message"] = f"Dikey Shorts {i}/{count} sarı kalın altyazılarla derleniyor..."
+            executions[exec_id]["message"] = f"Anlamsal Shorts {i}/{n_clips} işleniyor: «{hook_title}» ({actual_start:.1f}s – {actual_start + actual_dur:.1f}s)..."
 
-        if segments:
-            target_start = ((i - 1) / max(1, count)) * (total_dur - target_seg_dur)
-            best_idx = min(range(len(segments)), key=lambda idx: abs(segments[idx]["start"] - target_start))
-            seg_start = segments[best_idx]["start"]
-            curr_end = seg_start
-            chosen_texts = []
-            for s in segments[best_idx:]:
-                chosen_texts.append(s["text"].strip())
-                curr_end = s["end"]
-                dur = curr_end - seg_start
-                if dur >= 44.0:
-                    if s["text"].strip().endswith((".", "!", "?")) or dur >= 55.0:
-                        break
-            actual_dur = round(curr_end - seg_start, 2)
-            actual_start = round(seg_start, 2)
-            snippet = " ".join(chosen_texts)
-        else:
-            step = max(0.0, (total_dur - target_seg_dur) / max(1, count - 1)) if count > 1 else 0.0
-            actual_start = round((i - 1) * step, 1)
-            actual_dur = round(target_seg_dur, 1)
-            snippet = f"Part {i} - {base_title}"
-
-        part_tag = f"{ch_name.upper()} • BÖLÜM {i}/{count}" if lang == "tr" else f"{ch_name.upper()} • PART {i}/{count}"
-        part_sub = part_labels[min(i - 1, len(part_labels) - 1)]
-        part_title = f"{base_title} (Part {i})"
-
-        make_title_overlay(part_tag, part_title, part_sub, overlay_png)
+        part_tag = f"{ch_name.upper()} • SKOR {viral_score}/100 • {i}/{n_clips}" if lang == "tr" else f"{ch_name.upper()} • SCORE {viral_score}/100 • {i}/{n_clips}"
+        make_title_overlay(part_tag, hook_title, summary, overlay_png)
         generate_shorts_ass(segments, start_offset=actual_start, duration=actual_dur, out_ass_path=subs_ass)
 
         src_trim = f"trim=start={actual_start}:duration={actual_dur},setpts=PTS-STARTPTS"
@@ -1201,7 +1273,7 @@ def _slice_narrative_video_to_shorts(
         filter_complex_subs = (
             f"[0:v]{src_trim},scale={SW}:{SH}:force_original_aspect_ratio=increase,crop={SW}:{SH},gblur=sigma=22,eq=brightness=-0.35:saturation=1.25[bg];"
             f"[0:v]{src_trim},scale={panel_w}:{panel_h}:force_original_aspect_ratio=decrease,pad={panel_w}:{panel_h}:(ow-iw)/2:(oh-ih)/2,drawbox=x=0:y=560:w=1080:h=48:color=black@0.95:t=fill[vid];"
-            f"[0:a]atrim=start={actual_start}:duration={actual_dur},asetpts=PTS-STARTPTS,afade=t=in:ss=0:d=0.3,afade=t=out:st={fade_out_start}:d=0.5[aout];"
+            f"[0:a]atrim=start={actual_start}:duration={actual_dur},asetpts=PTS-STARTPTS,afade=t=in:ss=0:d=0.2,afade=t=out:st={fade_out_start}:d=0.45[aout];"
             f"[bg][vid]overlay=x=0:y={panel_y}:format=auto[v1];"
             f"[v1][1:v]overlay=x=0:y=60:format=auto[v2];"
             f"[v2]subtitles='{ass_esc}'[vsub];"
@@ -1211,7 +1283,7 @@ def _slice_narrative_video_to_shorts(
         filter_complex_fallback = (
             f"[0:v]{src_trim},scale={SW}:{SH}:force_original_aspect_ratio=increase,crop={SW}:{SH},gblur=sigma=22,eq=brightness=-0.35:saturation=1.25[bg];"
             f"[0:v]{src_trim},scale={panel_w}:{panel_h}:force_original_aspect_ratio=decrease,pad={panel_w}:{panel_h}:(ow-iw)/2:(oh-ih)/2,drawbox=x=0:y=560:w=1080:h=48:color=black@0.95:t=fill[vid];"
-            f"[0:a]atrim=start={actual_start}:duration={actual_dur},asetpts=PTS-STARTPTS,afade=t=in:ss=0:d=0.3,afade=t=out:st={fade_out_start}:d=0.5[aout];"
+            f"[0:a]atrim=start={actual_start}:duration={actual_dur},asetpts=PTS-STARTPTS,afade=t=in:ss=0:d=0.2,afade=t=out:st={fade_out_start}:d=0.45[aout];"
             f"[bg][vid]overlay=x=0:y={panel_y}:format=auto[v1];"
             f"[v1][1:v]overlay=x=0:y=60:format=auto[v2];"
             f"[v2]drawbox=x=0:y={SH-6}:w='iw*t/{actual_dur}':h=6:color=0xef4444@0.9:t=fill[vout]"
@@ -1245,17 +1317,25 @@ def _slice_narrative_video_to_shorts(
             continue
 
         shutil.copy2(str(shorts_final), str(target_shorts_dir / "video.mp4"))
+        named_mp4 = shorts_final_dir / f"short_{i:02d}.mp4"
+        shutil.copy2(str(shorts_final), str(named_mp4))
 
-        short_title = f"{base_title} - Part {i}/{count} #Shorts"
+        short_title = f"{hook_title} | {base_title} #Shorts"
         s_meta = {
             "title": short_title,
-            "description": f"{snippet}\n\n#Shorts #{channel_id}",
+            "hook_title": hook_title,
+            "description": f"{snippet}\n\n{reason}\n\n#Shorts #{channel_id}",
             "tags": tags,
             "keywords": tags,
             "language": lang,
             "shorts_section_idx": i - 1,
+            "start": actual_start,
+            "end": round(actual_start + actual_dur, 2),
+            "duration": actual_dur,
+            "viral_score": viral_score,
+            "reason": reason,
+            "selector_mode": clip.get("selector_mode", "semantic"),
             "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "duration": actual_dur
         }
         (target_shorts_dir / "metadata.json").write_text(json.dumps(s_meta, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -1264,15 +1344,32 @@ def _slice_narrative_video_to_shorts(
             "resolution": "1080x1920",
             "duration_sec": actual_dur,
             "title": short_title,
+            "hook_title": hook_title,
+            "viral_score": viral_score,
             "description": f"{snippet}\n\n#Shorts"
         }
         (target_shorts_dir / "video_info.json").write_text(json.dumps(s_info, ensure_ascii=False, indent=2), encoding="utf-8")
 
+        manifest_clips.append({
+            "index": i,
+            "filename": named_mp4.name,
+            "path": str(shorts_final),
+            "start": actual_start,
+            "end": round(actual_start + actual_dur, 2),
+            "duration": actual_dur,
+            "hook_title": hook_title,
+            "summary": summary,
+            "viral_score": viral_score,
+            "reason": reason,
+            "selector_mode": clip.get("selector_mode", "semantic"),
+            "snippet": snippet,
+        })
+
         try:
             planner.add_plan_row(
                 konu=f"[SHORTS] {short_title}",
-                odak_noktasi=f"Uzun Videodan Dikey Kırpma ({part_sub})",
-                gorsel_stili="Dikey 9:16 - Blur Arka Plan & Master Ses",
+                odak_noktasi=f"Anlamsal Uzun-Kısa Kesit ({actual_start:.1f}s-{actual_start+actual_dur:.1f}s)",
+                gorsel_stili="Dikey 9:16 - Anlamsal Tam Cümle + Dinamik Altyazı",
                 plan_tarihi=time.strftime("%Y-%m-%d"),
                 plan_saati="12:00",
                 is_shorts=True,
@@ -1283,13 +1380,30 @@ def _slice_narrative_video_to_shorts(
 
         success_count += 1
         if exec_id and exec_id in executions:
-            executions[exec_id]["message"] = f"Dikey Shorts {i}/{count} tamamlandı!"
+            executions[exec_id]["clips"] = list(manifest_clips)
+            executions[exec_id]["message"] = f"Anlamsal Shorts {i}/{n_clips} tamamlandı: «{hook_title}»"
+
+    manifest_payload = {
+        "source_video": str(final_mp4),
+        "total_duration": round(total_dur, 2),
+        "language": lang,
+        "requested_count": count,
+        "generated_count": success_count,
+        "clips": manifest_clips,
+        "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    try:
+        (shorts_final_dir / "shorts_manifest.json").write_text(json.dumps(manifest_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        (video_folder / "shorts_manifest.json").write_text(json.dumps(manifest_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
 
     if success_count > 0:
         if exec_id and exec_id in executions:
+            executions[exec_id]["clips"] = manifest_clips
             executions[exec_id]["status"] = "success"
-            executions[exec_id]["message"] = f"{success_count} adet dikey Shorts başarıyla üretildi!"
-        print(f"[AUTO-SHORTS] ✅ Toplam {success_count}/{count} adet dikey Shorts üretildi.")
+            executions[exec_id]["message"] = f"{success_count} adet anlamlı dikey Shorts başarıyla üretildi!"
+        print(f"[AUTO-SHORTS] ✅ Toplam {success_count}/{n_clips} adet anlamlı dikey Shorts üretildi.")
         return True
     return False
 
@@ -1305,6 +1419,8 @@ def _auto_generate_shorts_batch(
     channel_config: dict,
     mgr,
     count: int = 4,
+    force_regenerate: bool = True,
+    lang_hint: str = "auto",
 ):
     """
     Başarıyla üretilmiş uzun bir videodan (4 dk+) otomatik olarak `count` adet
@@ -1597,7 +1713,9 @@ def _auto_generate_shorts_batch(
                 exec_id=exec_id,
                 plan_id=plan_id,
                 planner=planner,
-                total_dur=total_dur
+                total_dur=total_dur,
+                force_regenerate=force_regenerate,
+                lang_hint=lang_hint,
             )
             if ok:
                 return
@@ -2529,24 +2647,24 @@ def _parse_metadata(folder: Path, channel_id: str = "", category: str = "") -> d
         from channel_manager import get_localized_metadata, is_bogus_fallback, ChannelManager
         ch_info = ChannelManager().get_channel(eff_cid) or {} if eff_cid else {}
         lang = ch_info.get("language") or result.get("language") or "tr"
-        cat = category or ch_info.get("topic_category") or "reddit_stories"
+        raw_cat = (category or "").lower().strip()
+        if raw_cat in ("", "yuklenecek", "yuklenen", "arsiv"):
+            raw_cat = ""
+        cat = raw_cat or ch_info.get("topic_category") or "reddit_stories"
 
-        if is_bogus_fallback(result["description"], result["tags"], language=lang, category=cat):
-            loc_desc, loc_tags = get_localized_metadata(result["title"], language=lang, category=cat)
-            result["description"] = loc_desc
-            result["tags"] = loc_tags
-
-        if not result["description"] or not result["tags"]:
-            loc_desc, loc_tags = get_localized_metadata(result["title"], language=lang, category=cat)
-            if not result["description"]:
+        need_desc = (not result["description"]) or is_bogus_fallback(result["description"], [], language=lang, category=cat)
+        need_tags = (not result["tags"]) or is_bogus_fallback("", result["tags"], language=lang, category=cat)
+        if need_desc or need_tags:
+            loc_desc, loc_tags = get_localized_metadata(result["title"], language=lang, category=cat, channel_config=ch_info)
+            if need_desc:
                 result["description"] = loc_desc
-            if not result["tags"]:
+            if need_tags:
                 result["tags"] = loc_tags
     except Exception:
         if not result["description"]:
-            result["description"] = f"{result['title']}\n\n#Shorts #Viral"
+            result["description"] = f"{result['title']}\n\n#Animasyon"
         if not result["tags"]:
-            result["tags"] = ["Shorts", "Viral"]
+            result["tags"] = ["Animasyon", "Hikaye"]
 
     return result
 
@@ -2559,7 +2677,7 @@ def _natural_subfolder_key(p: Path):
 
 def _parse_video_folder(folder: Path, channel_id: str, category: str, out_path: Path, channel_map: dict, parent_folder_name: str = None):
     video_file = folder / "final.mp4"
-    meta_parsed = _parse_metadata(folder, channel_id=channel_id, category=category)
+    meta_parsed = _parse_metadata(folder, channel_id=channel_id)
     
     extra = {}
     info_file = folder / "video_info.json"
@@ -2629,6 +2747,17 @@ def _parse_video_folder(folder: Path, channel_id: str, category: str, out_path: 
             )
         )
     
+    ch_cat = ""
+    try:
+        from channel_manager import ChannelManager
+        ch_obj = ChannelManager().get_channel(channel_id) or {} if channel_id else {}
+        ch_cat = ch_obj.get("topic_category") or ""
+    except Exception:
+        pass
+    if not ch_cat and category not in ("yuklenecek", "yuklenen", "arsiv"):
+        ch_cat = category
+    ch_cat = ch_cat or "reddit_stories"
+
     return {
         "folder": folder_name,
         "parent_folder": parent_folder_name,
@@ -2648,6 +2777,8 @@ def _parse_video_folder(folder: Path, channel_id: str, category: str, out_path: 
         "total_episodes": meta_parsed.get("total_episodes") or series_meta.get("total_episodes"),
         "channel_id": channel_id,
         "channel_name": channel_map.get(channel_id, channel_id),
+        "category": ch_cat,
+        "topic_category": ch_cat,
         "shorts_mode": bool(resolved_shorts),
         "transition": extra.get("transition", "fade"),
         "resolution": extra.get("resolution", ""),
@@ -3775,9 +3906,17 @@ def create_shorts_from_longform(channel_id: str, row_id: str, background_tasks: 
     }
 
 
-def render_past_shorts_custom_count_task(channel_id: str, row_id: str, video_result: dict, exec_id: str, count: int):
+def render_past_shorts_custom_count_task(
+    channel_id: str,
+    row_id: str,
+    video_result: dict,
+    exec_id: str,
+    count: int,
+    force_regenerate: bool = True,
+    lang_hint: str = "auto",
+):
     executions[exec_id]["status"] = "running"
-    executions[exec_id]["message"] = f"{count} adet Shorts senaryoları hazırlanıyor..."
+    executions[exec_id]["message"] = f"{count} adet anlamlı Shorts hazırlanıyor..."
     try:
         mgr = ChannelManager()
         ch = mgr.get_channel(channel_id)
@@ -3821,9 +3960,12 @@ def render_past_shorts_custom_count_task(channel_id: str, row_id: str, video_res
             channel_config=ch,
             mgr=mgr,
             count=count,
+            force_regenerate=force_regenerate,
+            lang_hint=lang_hint,
         )
         executions[exec_id]["status"] = "success"
-        executions[exec_id]["message"] = f"{count} Shorts başarıyla oluşturuldu ve video klasörüne eklendi!"
+        if not executions[exec_id].get("clips"):
+            executions[exec_id]["message"] = f"{count} Shorts başarıyla oluşturuldu ve video klasörüne eklendi!"
         _clear_memory(trigger="past_shorts_custom_count_success")
     except Exception as e:
         _clear_memory(trigger="past_shorts_custom_count_error")
@@ -3842,6 +3984,8 @@ def render_past_shorts_custom_count_task(channel_id: str, row_id: str, video_res
 class CreateShortsFromFolderPayload(BaseModel):
     folder: str
     count: int = 4
+    force_regenerate: bool = True
+    language: str = "auto"
 
 
 @app.get("/api/channels/{channel_id}/long-videos")
@@ -3859,7 +4003,7 @@ def get_channel_long_videos(channel_id: str):
 
 @app.post("/api/channels/{channel_id}/create-shorts-from-folder")
 def create_shorts_from_folder(channel_id: str, payload: CreateShortsFromFolderPayload, background_tasks: BackgroundTasks):
-    """Klasör ismi belirtilen uzun videodan AI ile 3 veya 4 adet Shorts türetip arka planda otomatik üretir."""
+    """Klasör ismi belirtilen uzun videodan AI ile anlamlı tam-cümle Shorts kesitleri üretir."""
     mgr = ChannelManager()
     channel = mgr.get_channel(channel_id)
     if not channel:
@@ -3871,7 +4015,6 @@ def create_shorts_from_folder(channel_id: str, payload: CreateShortsFromFolderPa
     # Hedef klasörü bul
     target_folder = out_path / payload.folder
     if not target_folder.exists() or not target_folder.is_dir():
-        # Fallback
         target_folder = out_path / channel_id / "yuklenecek" / payload.folder
         if not target_folder.exists():
             raise HTTPException(status_code=400, detail="Belirtilen video klasörü bulunamadı.")
@@ -3892,7 +4035,8 @@ def create_shorts_from_folder(channel_id: str, payload: CreateShortsFromFolderPa
     executions[exec_id] = {
         "channel_id": channel_id,
         "status": "pending",
-        "message": f"Seçilen klasörden {payload.count} adet Shorts üretim sırasına alındı...",
+        "message": f"Seçilen videodan {payload.count} adet anlamlı Shorts üretim sırasına alındı...",
+        "clips": [],
         "timestamp": datetime.now().isoformat(),
     }
     
@@ -3902,13 +4046,109 @@ def create_shorts_from_folder(channel_id: str, payload: CreateShortsFromFolderPa
         row_id=row_id,
         video_result=video_result,
         exec_id=exec_id,
-        count=payload.count
+        count=payload.count,
+        force_regenerate=payload.force_regenerate,
+        lang_hint=payload.language or "auto",
     )
     
     return {
         "success": True,
         "exec_id": exec_id,
-        "message": f"{payload.count} adet Shorts üretimi arka planda başarıyla başlatıldı! Tamamlandığında video klasöründe görünecektir."
+        "message": f"{payload.count} adet anlamlı Shorts üretimi arka planda başlatıldı!"
+    }
+
+
+@app.post("/api/channels/{channel_id}/create-shorts-from-upload")
+async def create_shorts_from_upload(
+    channel_id: str,
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+    count: int = Form(4),
+    language: str = Form("auto"),
+    force_regenerate: bool = Form(True),
+):
+    """Dışarıdan yüklenen herhangi bir uzun MP4/MOV videoyu anlamlı Shorts kesitlerine böler."""
+    mgr = ChannelManager()
+    channel = mgr.get_channel(channel_id)
+    if not channel:
+        raise HTTPException(status_code=404, detail="Kanal bulunamadı.")
+
+    raw_name = Path(file.filename or "uploaded_long.mp4")
+    ext = raw_name.suffix.lower()
+    if ext not in {".mp4", ".mov", ".mkv", ".webm", ".m4v"}:
+        raise HTTPException(status_code=400, detail="Desteklenmeyen video formatı. Lütfen MP4, MOV, MKV veya WEBM yükleyin.")
+
+    safe_stem = re.sub(r"[^A-Za-z0-9_-]+", "_", raw_name.stem).strip("_") or "long_video"
+    output_dir = Path(settings_mgr.get("output_dir", "output"))
+    folder_name = f"uploaded_long_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{safe_stem[:32]}"
+    target_folder = output_dir / channel_id / "yuklenecek" / folder_name
+    target_folder.mkdir(parents=True, exist_ok=True)
+
+    dest_file = target_folder / "final.mp4"
+    tmp_upload = target_folder / f"_raw_upload{ext}"
+    with open(tmp_upload, "wb") as f_out:
+        while True:
+            chunk = await file.read(1024 * 1024)
+            if not chunk:
+                break
+            f_out.write(chunk)
+
+    if ext == ".mp4":
+        shutil.move(str(tmp_upload), str(dest_file))
+    else:
+        import subprocess
+        subprocess.run(
+            ["ffmpeg", "-y", "-i", str(tmp_upload), "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-c:a", "aac", str(dest_file)],
+            capture_output=True,
+            check=True,
+            timeout=300,
+        )
+        tmp_upload.unlink(missing_ok=True)
+
+    title_guess = raw_name.stem.replace("_", " ").strip() or "Yüklenen Uzun Video"
+    (target_folder / "metadata.json").write_text(
+        json.dumps(
+            {
+                "title": title_guess,
+                "channel_id": channel_id,
+                "language": language if language in ("tr", "en") else channel.get("language", "tr"),
+                "source": "external_upload",
+                "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            },
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    safe_count = max(1, min(20, int(count)))
+    exec_id = f"exec_shorts_up_{channel_id}_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+    executions[exec_id] = {
+        "channel_id": channel_id,
+        "status": "pending",
+        "folder": folder_name,
+        "message": f"Yüklenen video kaydedildi ({safe_stem}), {safe_count} adet anlamlı Shorts analizine başlanıyor...",
+        "clips": [],
+        "timestamp": datetime.now().isoformat(),
+    }
+
+    background_tasks.add_task(
+        render_past_shorts_custom_count_task,
+        channel_id=channel_id,
+        row_id="0",
+        video_result={"video_path": str(dest_file), "plan_id": "0"},
+        exec_id=exec_id,
+        count=safe_count,
+        force_regenerate=force_regenerate,
+        lang_hint=language or "auto",
+    )
+
+    return {
+        "success": True,
+        "exec_id": exec_id,
+        "folder_name": folder_name,
+        "status": "pending",
+        "message": f"Video yüklendi ve {safe_count} adet anlamlı Shorts üretimi başlatıldı!",
     }
 
 
@@ -4269,8 +4509,104 @@ def get_code_video_status(exec_id: str):
     return item
 
 
+class YoutubeDownloadInfoPayload(BaseModel):
+    url: str
+
+
+class YoutubeDownloadStartPayload(BaseModel):
+    url: str
+    mode: str = "video"
+    quality: str = "1080"
+    whole_playlist: bool = False
+
+
+class YoutubeRevealPayload(BaseModel):
+    path: str
+
+
+@app.post("/api/youtube-download/info")
+def youtube_download_info(payload: YoutubeDownloadInfoPayload):
+    try:
+        from src import youtube_downloader as ytd
+    except ImportError:
+        import youtube_downloader as ytd
+    try:
+        return {"success": True, **ytd.fetch_info(payload.url)}
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err))
+    except Exception as err:
+        raise HTTPException(status_code=502, detail=f"Video bilgisi alınamadı: {err}")
+
+
+@app.post("/api/youtube-download/start")
+def youtube_download_start(payload: YoutubeDownloadStartPayload):
+    try:
+        from src import youtube_downloader as ytd
+    except ImportError:
+        import youtube_downloader as ytd
+    try:
+        ytd.build_download_cmd(payload.url, payload.mode, payload.quality, payload.whole_playlist)
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err))
+    exec_id = f"ytdl_{uuid.uuid4().hex[:10]}"
+    executions[exec_id] = {"status": "running", "progress": 0, "message": "İndirme başlatılıyor...",
+                           "timestamp": datetime.now().isoformat()}
+
+    def _task():
+        def upd(pct, msg):
+            executions[exec_id]["progress"] = pct
+            executions[exec_id]["message"] = msg
+        try:
+            result = ytd.download(payload.url, payload.mode, payload.quality, payload.whole_playlist, progress=upd)
+            executions[exec_id].update(status="success", progress=100, result=result,
+                                       message=f"{result['count']} dosya indirildi ({result['size_mb']} MB).")
+        except Exception as exc:
+            executions[exec_id].update(status="failed", error=str(exc), message=f"İndirme başarısız: {exc}")
+
+    threading.Thread(target=_task, daemon=True).start()
+    return {"success": True, "exec_id": exec_id, "status": "running"}
+
+
+@app.post("/api/youtube-download/reveal")
+def youtube_download_reveal(payload: YoutubeRevealPayload):
+    try:
+        from src import youtube_downloader as ytd
+    except ImportError:
+        import youtube_downloader as ytd
+    try:
+        target = ytd.path_inside_downloads(payload.path)
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err))
+    import subprocess as _sp
+    _sp.Popen(["open", "-R", str(target)])
+    return {"success": True}
+
+
 class StickmanFolderInspectPayload(BaseModel):
     project_dir: str
+    channel_id: str = ""
+    series_slug: str = ""
+
+
+class StickmanFolderLatestDownloadPayload(BaseModel):
+    channel_id: str = ""
+    series_slug: str = ""
+    zip_path: str = ""
+
+
+class StickmanFolderBundlePayload(BaseModel):
+    files: Dict[str, str]
+    label: str = "gemini_bundle"
+    channel_id: str = ""
+    series_slug: str = ""
+
+
+class SeriesCastSavePayload(BaseModel):
+    channel_id: str
+    series_slug: str = ""
+    series_title: str
+    voice_map: Dict[str, str]
+    character_meta: Dict[str, Any] = Field(default_factory=dict)
 
 
 class StickmanFolderRenderPayload(BaseModel):
@@ -4281,17 +4617,21 @@ class StickmanFolderRenderPayload(BaseModel):
     description: str = Field(default="", max_length=5000)
     tags: List[str] = Field(default_factory=list, max_length=30)
     language: str = "tr"
+    render_target: str = "local"
+    series_slug: str = ""
+    series_title: str = ""
+    save_series_cast: bool = False
+    character_meta: Dict[str, Any] = Field(default_factory=dict)
+    is_season: bool = False
 
 
-@app.post("/api/stickman-folder/inspect")
-def inspect_stickman_folder(payload: StickmanFolderInspectPayload):
-    """Remotion çöp adam klasörünü okur ve uygun klon ses önerileri döner."""
+def _load_clean_clones_for_studio(include_extra: bool = True):
     try:
-        from src.stickman_engine.remotion_folder_studio import inspect_project
         from src.voice_clone_manager import VoiceCloneManager
+        from src.series_cast_store import get_clean_voice_catalog, FOLDER_STUDIO_EXTRA_CLONE_IDS
     except ImportError:
-        from stickman_engine.remotion_folder_studio import inspect_project
         from voice_clone_manager import VoiceCloneManager
+        from series_cast_store import get_clean_voice_catalog, FOLDER_STUDIO_EXTRA_CLONE_IDS
 
     manager = VoiceCloneManager()
     clones = manager.list_clones()
@@ -4300,33 +4640,268 @@ def inspect_stickman_folder(payload: StickmanFolderInspectPayload):
             path and Path(str(path)).is_file()
             for path in (clone.get("voice_pt_path"), clone.get("voice_wav_path"))
         )
+    catalog = get_clean_voice_catalog(clones, include_ids=FOLDER_STUDIO_EXTRA_CLONE_IDS if include_extra else None)
     active = manager.get_active_clone()
+    active_id = str(active.get("id") or "") if active else ""
+    return catalog, active_id
+
+
+@app.get("/api/voice-clones/catalog")
+def get_voice_clones_catalog():
+    """Yasaklı/telifli klonlar hariç, cinsiyet ve aksan etiketli temiz klon kataloğunu döner."""
+    catalog, active_id = _load_clean_clones_for_studio(include_extra=False)
+    return {"success": True, "active_clone_id": active_id, **catalog}
+
+
+@app.get("/api/stickman-folder/skill-template")
+def get_stickman_skill_template():
+    """Güncellenmiş evrensel 2D & 3D Gemini Skill talimatını döner."""
+    skill_path = _PROJECT_ROOT / "docs" / "gemini_skills" / "universal_code_video_director_skill.md"
+    if not skill_path.is_file():
+        raise HTTPException(status_code=404, detail="Gemini Skill dokümanı bulunamadı.")
+    content = skill_path.read_text(encoding="utf-8")
+    return {
+        "success": True,
+        "filename": skill_path.name,
+        "path": str(skill_path),
+        "content": content,
+    }
+
+
+@app.get("/api/series-casts")
+def api_list_series_casts(channel_id: Optional[str] = None):
+    """Kayıtlı seri seslendirme kadrolarını listeler."""
+    try:
+        from src.series_cast_store import list_series_casts
+    except ImportError:
+        from series_cast_store import list_series_casts
+    return {"success": True, "series": list_series_casts(channel_id=channel_id)}
+
+
+@app.post("/api/series-casts")
+def api_save_series_cast(payload: SeriesCastSavePayload):
+    """Bir seri için karakter -> klon ses kadrosunu kaydeder."""
+    try:
+        from src.series_cast_store import save_series_cast
+    except ImportError:
+        from series_cast_store import save_series_cast
+    if not payload.series_title.strip() and not payload.series_slug.strip():
+        raise HTTPException(status_code=400, detail="Seri adı boş olamaz.")
+    record = save_series_cast(
+        channel_id=payload.channel_id,
+        series_slug=payload.series_slug,
+        series_title=payload.series_title,
+        voice_map=payload.voice_map,
+        character_meta=payload.character_meta,
+    )
+    return {"success": True, "series": record}
+
+
+@app.delete("/api/series-casts/{channel_id}/{series_slug}")
+def api_delete_series_cast(channel_id: str, series_slug: str):
+    """Kayıtlı seri kadrosunu siler."""
+    try:
+        from src.series_cast_store import delete_series_cast
+    except ImportError:
+        from series_cast_store import delete_series_cast
+    deleted = delete_series_cast(channel_id, series_slug)
+    return {"success": True, "deleted": deleted}
+
+
+@app.post("/api/stickman-folder/inspect")
+def inspect_stickman_folder(payload: StickmanFolderInspectPayload):
+    """Remotion 2D/3D çöp adam klasörünü okur ve cinsiyete uygun klon ses önerileri döner."""
+    try:
+        from src.stickman_engine.remotion_folder_studio import inspect_project
+    except ImportError:
+        from stickman_engine.remotion_folder_studio import inspect_project
+
+    catalog, active_id = _load_clean_clones_for_studio()
     try:
         return inspect_project(
             payload.project_dir,
-            clones,
-            str(active.get("id") or "") if active else "",
+            catalog["all"],
+            active_clone_id=active_id,
+            channel_id=payload.channel_id,
+            series_slug=payload.series_slug,
         )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/stickman-folder/ingest-zip")
+async def ingest_stickman_zip(
+    file: UploadFile = File(...),
+    channel_id: str = Form(""),
+    series_slug: str = Form(""),
+):
+    """Gemini veya kullanıcının yüklediği .zip Remotion paketini açar ve inceler."""
+    try:
+        from src.stickman_engine.remotion_folder_studio import extract_zip_to_workspace, inspect_project
+    except ImportError:
+        from stickman_engine.remotion_folder_studio import extract_zip_to_workspace, inspect_project
+
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Boş .zip dosyası gönderildi.")
+    if len(raw_bytes) > 80 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail=".zip boyutu 80 MB sınırını aşıyor.")
+
+    catalog, active_id = _load_clean_clones_for_studio()
+    try:
+        extracted_dir = extract_zip_to_workspace(
+            raw_bytes,
+            label=Path(file.filename or "gemini_project.zip").stem,
+        )
+        inspection = inspect_project(
+            str(extracted_dir),
+            catalog["all"],
+            active_clone_id=active_id,
+            channel_id=channel_id,
+            series_slug=series_slug,
+        )
+        return {"success": True, **inspection}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/stickman-folder/ingest-latest-download")
+def ingest_latest_stickman_download(payload: StickmanFolderLatestDownloadPayload):
+    """Downloads klasöründeki (veya Chrome downloads API'den gelen) son Gemini .zip paketini açar."""
+    try:
+        from src.stickman_engine.remotion_folder_studio import (
+            extract_zip_to_workspace,
+            find_latest_downloads_zip,
+            inspect_project,
+        )
+    except ImportError:
+        from stickman_engine.remotion_folder_studio import (
+            extract_zip_to_workspace,
+            find_latest_downloads_zip,
+            inspect_project,
+        )
+
+    zip_candidate: Optional[Path] = None
+    if payload.zip_path.strip():
+        cand = Path(payload.zip_path.strip()).expanduser().resolve()
+        home_dir = Path.home().resolve()
+        if not cand.is_file() or cand.suffix.lower() != ".zip" or not cand.is_relative_to(home_dir):
+            raise HTTPException(status_code=400, detail="Belirtilen .zip dosyası geçerli değil.")
+        zip_candidate = cand
+    else:
+        zip_candidate = find_latest_downloads_zip()
+
+    if not zip_candidate:
+        raise HTTPException(
+            status_code=404,
+            detail="İndirilenler klasöründe yakın tarihli bir Gemini Remotion .zip paketi bulunamadı.",
+        )
+
+    catalog, active_id = _load_clean_clones_for_studio()
+    try:
+        extracted_dir = extract_zip_to_workspace(zip_candidate, label=zip_candidate.stem)
+        inspection = inspect_project(
+            str(extracted_dir),
+            catalog["all"],
+            active_clone_id=active_id,
+            channel_id=payload.channel_id,
+            series_slug=payload.series_slug,
+        )
+        return {"success": True, "zip_source": str(zip_candidate), **inspection}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/stickman-folder/ingest-bundle")
+def ingest_stickman_bundle(payload: StickmanFolderBundlePayload):
+    """Gemini yanıtından yakalanan dosya haritasını ({path: content}) klasöre yazar ve inceler."""
+    try:
+        from src.stickman_engine.remotion_folder_studio import inspect_project, materialize_project_bundle
+    except ImportError:
+        from stickman_engine.remotion_folder_studio import inspect_project, materialize_project_bundle
+
+    catalog, active_id = _load_clean_clones_for_studio()
+    try:
+        project_dir = materialize_project_bundle(payload.files, label=payload.label)
+        inspection = inspect_project(
+            str(project_dir),
+            catalog["all"],
+            active_clone_id=active_id,
+            channel_id=payload.channel_id,
+            series_slug=payload.series_slug,
+        )
+        return {"success": True, **inspection}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.post("/api/stickman-folder/render")
 def render_stickman_folder(payload: StickmanFolderRenderPayload, background_tasks: BackgroundTasks):
-    """Klasör projesini seçilen yerel klon seslerle arka planda render eder."""
+    """Klasör projesini seçilen yerel klon seslerle (veya konuşmasız Blender 3D ile) arka planda render eder."""
+    try:
+        from src.stickman_engine.blender_folder_runner import detect_blender_spec
+    except ImportError:
+        from stickman_engine.blender_folder_runner import detect_blender_spec
+
+    blender_spec = None
+    try:
+        proj_candidate = Path(payload.project_dir)
+        if proj_candidate.is_dir():
+            blender_spec = detect_blender_spec(proj_candidate)
+    except Exception:
+        blender_spec = None
+
+    eff_target = (payload.render_target or "local").strip().lower()
+    if eff_target not in ("local", "vps"):
+        raise HTTPException(status_code=400, detail="Geçersiz üretim ortamı seçildi (local veya vps olmalıdır).")
+    if blender_spec is not None and eff_target == "vps":
+        raise HTTPException(status_code=400, detail="Blender 3D projeleri yalnızca Lokal (Mac) ortamında render edilebilir.")
+
     if not payload.voice_map:
-        raise HTTPException(status_code=400, detail="En az bir konuşmacı için klon sesi seçilmelidir.")
-    if not re.fullmatch(r"[A-Za-z0-9_-]+", payload.channel_id):
+        allow_silent_blender = False
+        if blender_spec is not None and blender_spec.get("mode") == "standalone" and not payload.is_season:
+            try:
+                from src.stickman_engine.remotion_folder_studio import _load_project
+            except ImportError:
+                from stickman_engine.remotion_folder_studio import _load_project
+            try:
+                _, loaded_tl, _ = _load_project(payload.project_dir)
+                allow_silent_blender = not any(
+                    isinstance(sc, dict) and str(sc.get("text") or "").strip()
+                    for sc in loaded_tl.get("scenes", [])
+                )
+            except Exception:
+                allow_silent_blender = False
+        if not allow_silent_blender:
+            raise HTTPException(status_code=400, detail="En az bir konuşmacı için klon sesi seçilmelidir.")
+
+    if not payload.channel_id or payload.channel_id in (".", "..") or "/" in payload.channel_id or "\\" in payload.channel_id or not re.fullmatch(r"[\w-]+", payload.channel_id):
         raise HTTPException(status_code=400, detail="Geçerli bir kanal seçilmelidir.")
     channel = ChannelManager().get_channel(payload.channel_id)
     if not channel:
         raise HTTPException(status_code=404, detail="Seçilen kanal bulunamadı.")
     if not payload.title.strip():
         raise HTTPException(status_code=400, detail="Yükleme başlığı boş olamaz.")
+
+    if payload.save_series_cast and (payload.series_title.strip() or payload.series_slug.strip()):
+        try:
+            from src.series_cast_store import save_series_cast
+        except ImportError:
+            from series_cast_store import save_series_cast
+        save_series_cast(
+            channel_id=payload.channel_id,
+            series_slug=payload.series_slug,
+            series_title=payload.series_title or payload.title,
+            voice_map=payload.voice_map,
+            character_meta=payload.character_meta,
+            include_ids=frozenset({"vc_1792868444"}),
+        )
+
     exec_id = f"stickman_folder_{uuid.uuid4().hex[:10]}"
     executions[exec_id] = {
         "status": "pending",
         "progress": 0,
+        "render_target": eff_target,
         "message": "Stickman projesi kuyruğa alındı.",
         "timestamp": datetime.now().isoformat(),
     }
@@ -4340,22 +4915,36 @@ def render_stickman_folder(payload: StickmanFolderRenderPayload, background_task
 
         try:
             try:
-                from src.stickman_engine.remotion_folder_studio import render_project
+                from src.stickman_engine.remotion_folder_studio import render_project, render_season
             except ImportError:
-                from stickman_engine.remotion_folder_studio import render_project
-            result = render_project(
-                project_dir=payload.project_dir,
-                voice_map=payload.voice_map,
-                language=payload.language,
-                channel_id=payload.channel_id,
-                channel_info=channel,
-                upload_metadata={
-                    "title": payload.title,
-                    "description": payload.description,
-                    "tags": payload.tags,
-                },
-                progress=update_progress,
-            )
+                from stickman_engine.remotion_folder_studio import render_project, render_season
+
+            project_root = Path(payload.project_dir)
+            if payload.is_season or (project_root / "season_manifest.json").is_file():
+                result = render_season(
+                    season_dir=payload.project_dir,
+                    voice_map=payload.voice_map,
+                    language=payload.language,
+                    channel_id=payload.channel_id,
+                    channel_info=channel,
+                    progress=update_progress,
+                    render_target=eff_target,
+                )
+            else:
+                result = render_project(
+                    project_dir=payload.project_dir,
+                    voice_map=payload.voice_map,
+                    language=payload.language,
+                    channel_id=payload.channel_id,
+                    channel_info=channel,
+                    upload_metadata={
+                        "title": payload.title,
+                        "description": payload.description,
+                        "tags": payload.tags,
+                    },
+                    progress=update_progress,
+                    render_target=eff_target,
+                )
             executions[exec_id]["status"] = "success"
             executions[exec_id]["result"] = result
             executions[exec_id]["video_path"] = result["video_path"]

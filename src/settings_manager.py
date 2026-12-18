@@ -47,7 +47,7 @@ DEFAULT_SETTINGS = {
     "lmstudio_url": "http://localhost:1234/v1",
     "lmstudio_model": "",              # Boş = LM Studio aktif modeli
     "output_dir": "output",
-    "tts_engine": "edge-tts",          # edge-tts | chatterbox
+    "tts_engine": "edge-tts",          # edge-tts | chatterbox | voxcpm2
     "chatterbox_voice": "",            # Klonlama için referans wav dosyasının yolu
     "active_voice_clone_id": "",       # Seçili yerel klon ses kimliği
     "rvc_pth_path": "",                # Applio RVC .pth model dosyasının yolu

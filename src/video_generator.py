@@ -282,27 +282,48 @@ class AudioGenerator:
         engine = self.settings.get("tts_engine", "edge-tts")
         ref_voice = self.settings.get("chatterbox_voice", "")
 
-        if engine == "chatterbox":
-            try:
-                from chatterbox_generator import ChatterboxAudioGenerator
-            except ImportError:
-                from src.chatterbox_generator import ChatterboxAudioGenerator
-            generator = ChatterboxAudioGenerator()
+        if engine in ("chatterbox", "voxcpm2"):
             wav_path = output_path
             if wav_path.endswith(".mp3"):
                 wav_path = wav_path.replace(".mp3", ".wav")
-            ok, boundaries = generator.generate(
-                text=text,
-                lang=lang,
-                output_path=wav_path,
-                audio_prompt_path=ref_voice if ref_voice else None,
-                scenes=scenes
-            )
+            used_voxcpm2 = False
+            ok = False
+            boundaries = []
+            if engine == "voxcpm2":
+                try:
+                    from voxcpm2_generator import VoxCPM2AudioGenerator
+                except ImportError:
+                    from src.voxcpm2_generator import VoxCPM2AudioGenerator
+                if VoxCPM2AudioGenerator.is_available():
+                    vox_gen = VoxCPM2AudioGenerator()
+                    ok, boundaries = vox_gen.generate(
+                        text=text,
+                        lang=lang,
+                        output_path=wav_path,
+                        audio_prompt_path=ref_voice if ref_voice else None,
+                        scenes=scenes,
+                    )
+                    used_voxcpm2 = bool(ok)
+            if not used_voxcpm2:
+                try:
+                    from chatterbox_generator import ChatterboxAudioGenerator
+                    from voxcpm2_generator import strip_emotion_tags
+                except ImportError:
+                    from src.chatterbox_generator import ChatterboxAudioGenerator
+                    from src.voxcpm2_generator import strip_emotion_tags
+                generator = ChatterboxAudioGenerator()
+                ok, boundaries = generator.generate(
+                    text=strip_emotion_tags(text),
+                    lang=lang,
+                    output_path=wav_path,
+                    audio_prompt_path=ref_voice if ref_voice else None,
+                    scenes=scenes,
+                )
             if ok:
                 rvc_pth = self.settings.get("rvc_pth_path")
                 rvc_idx = self.settings.get("rvc_index_path")
                 pitch = int(self.settings.get("rvc_pitch", 0) or 0)
-                if rvc_pth and rvc_idx and os.path.exists(rvc_pth) and os.path.exists(rvc_idx) and os.path.exists(wav_path):
+                if (not used_voxcpm2) and rvc_pth and rvc_idx and os.path.exists(rvc_pth) and os.path.exists(rvc_idx) and os.path.exists(wav_path):
                     try:
                         from voice_clone_manager import VoiceCloneManager
                         temp_rvc = wav_path + ".rvc.wav"
@@ -1175,7 +1196,7 @@ class VideoGenerator:
             from src.settings_manager import SettingsManager
         settings = SettingsManager()
         tts_engine = settings.get("tts_engine", "edge-tts")
-        audio_ext = "wav" if tts_engine == "chatterbox" else "mp3"
+        audio_ext = "wav" if tts_engine in ("chatterbox", "voxcpm2") else "mp3"
         audio_path = str(work_dir / f"narration.{audio_ext}")
 
         # Check if narration audio already exists (recompose mode)

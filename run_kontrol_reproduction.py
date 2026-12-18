@@ -23,10 +23,10 @@ from src.staging_manager import StagingManager
 logging.basicConfig(level=logging.INFO, format="[%(asctime)s] [%(levelname)s] %(message)s")
 logger = logging.getLogger("KontrolReproduction")
 
-SSH_KEY = "/Users/alienes/new_affilate/ssh-key-2026-09-02 (1).key"
-SSH_USER = "ubuntu"
-SSH_HOST = "132.226.187.103"
-REMOTE_BASE = "/home/ubuntu/yt-remote-worker"
+SSH_KEY = os.environ.get("REMOTE_WORKER_KEY_PATH", "")
+SSH_USER = os.environ.get("REMOTE_WORKER_USER", "ubuntu")
+SSH_HOST = os.environ.get("REMOTE_WORKER_HOST", "")
+REMOTE_BASE = os.environ.get("REMOTE_WORKER_DIR", "/home/ubuntu/yt-remote-worker")
 LOCAL_BASE = Path(__file__).resolve().parent / "output"
 
 JOBS = [

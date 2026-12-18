@@ -437,6 +437,13 @@ def infer_mood_queries(
         base_q = ["dark ambient", "suspense", "documentary"]
     elif cat == "crayon_combat":
         base_q = ["cinematic drums", "suspense", "epic orchestral"]
+    elif cat in ("what_if", "whatif", "ya_soyle_olsaydi", "alternate_history"):
+        if any(k in txt for k in ("fatih", "osmanlı", "ottoman", "sultan", "roma", "rome", "empire", "tarih", "history", "1481", "fetih", "savaş")):
+            base_q = ["epic historical orchestral", "cinematic suspense", "documentary"]
+        elif any(k in txt for k in ("matrix", "simülasyon", "simulation", "işlem gücü", "compute", "quantum", "kuantum", "ai")):
+            base_q = ["sci fi dark ambient", "cinematic synth", "suspense"]
+        else:
+            base_q = ["cinematic mystery", "documentary suspense", "orchestral"]
     elif cat == "space":
         base_q = ["space ambient", "sci fi", "ambient"]
     elif cat == "travel":
@@ -554,6 +561,7 @@ def _local_fallback_rotation(
         "basketball_analysis": ["underworld.mp3", "schizo.mp3", "timeturner.mp3"],
         "aviation": ["dramatic_suspense.mp3", "borderless.mp3", "timeturner.mp3", "underworld.mp3"],
         "crayon_combat": ["dramatic_suspense.mp3", "sneaky_snitch.mp3", "underworld.mp3", "timeturner.mp3"],
+        "what_if": ["dramatic_suspense.mp3", "timeturner.mp3", "borderless.mp3", "space_walk.mp3"],
         "space": ["space_walk.mp3", "borderless.mp3"],
         "travel": ["sunny_days.mp3", "desert_caravan.mp3"],
         "reddit_stories": ["reddit_official_bgm.mp3", "lofi_storyteller.mp3", "dramatic_suspense.mp3"],

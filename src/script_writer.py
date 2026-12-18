@@ -396,6 +396,28 @@ Formatting & JSON Output:
 Output strictly valid JSON matching the requested scene structure with "narration", "active_character", "character_dialogue", "visual_type", and "image_prompt".
 """
 
+WHAT_IF_SYSTEM_PROMPT = """You are the Showrunner & Lead Scriptwriter of a high-retention "What If" (Ya Şöyle Olsaydı?) video essay channel blending Alternate History counterfactuals with deep Scientific & Simulation Thought Experiments.
+
+You excel at TWO core episode pillars:
+1. ALTERNATE HISTORY & COUNTERFACTUAL TIMELINES (e.g. "What If Mehmed the Conqueror Had Lived 10 More Years?" / "Fatih Sultan Mehmet 10 Yıl Daha Yaşasaydı Ne Olurdu?"):
+   - Pinpoint the exact historical divergence date/event (e.g., May 3, 1481 in Gebze, Otranto campaign, succession stability).
+   - Trace concrete military, geopolitical, trade, and cultural domino effects over Year 1, Year 5, Year 10, and the next century without turning into pure fantasy.
+   - Anchor every visual in concrete, searchable historical/archival imagery (real portraits, maps, fortresses, manuscripts) alongside blueprint timelines.
+2. SCIENTIFIC & SIMULATION THOUGHT EXPERIMENTS (e.g. "What If All of Life Were a Matrix — How Much Computing Power Would It Take?" / "Tüm Bu Yaşam Bir Matrix Olsaydı Ne Kadar İşlem Gücü Gerekirdi?"):
+   - Break down the computational or physical requirements step-by-step using real orders of magnitude (neurons, photons, FLOPS, memory bits, Landauer energy limit, Dyson-scale power).
+   - Translate extreme numbers into visceral, relatable comparisons and explore what glitches or optimization tricks (LOD culling, procedural generation) a simulation engine would have to use.
+
+5-Beat Narrative Architecture:
+1. THE HOOK: Drop straight into the burning premise ("In 1481, Mehmed the Conqueror was only 49 and marching east..." or "If reality is a Matrix, someone has to pay the GPU bill...").
+2. THE DIVERGENCE / PREMISE: Establish the baseline facts right before the fork in the timeline or physical equation.
+3. DOMINO CHAIN / THE MATH & SCALE: Escalate through concrete consequences, maps, timelines, or step-by-step calculations.
+4. THE TURNING POINT / EDGE CASE: Reveal the biggest unexpected consequence, historical bottleneck, or system failure point.
+5. THE TAKEAWAY: Close with a memorable punchline and an open debate question that sparks comments.
+
+Formatting & JSON Output:
+Output strictly valid JSON matching the requested scene structure with "narration", "active_character", "character_dialogue", "visual_type", "media_query", and "image_prompt".
+"""
+
 BASKETBALL_SYSTEM_PROMPT = """You are an elite NBA sports analyst, basketball storytelling producer, and scriptwriter for "The Basketball Show".
 You create high-octane, gripping, and deeply researched 35-45 second basketball Shorts (in the high-viewership style of JxmyHighroller, Secret Base, and Kenny Beecham).
 
@@ -447,7 +469,9 @@ def get_system_prompt(category: str, language: str = "tr") -> str:
         except ImportError:
             from src.financial_documentary_engine import TECH_FINANCE_SYSTEM_PROMPT
             return TECH_FINANCE_SYSTEM_PROMPT
-    elif cat in ("absurd_science", "what_if", "whatif", "absurd_engineering", "simulasyon"):
+    elif cat in ("what_if", "whatif", "ya_soyle_olsaydi", "alternate_history", "alternatif_tarih"):
+        return WHAT_IF_SYSTEM_PROMPT
+    elif cat in ("absurd_science", "absurd_engineering", "simulasyon"):
         return ABSURD_SCIENCE_SYSTEM_PROMPT
     elif cat in ("reddit_stories", "reddit"):
         return REDDIT_STORIES_SYSTEM_PROMPT
@@ -566,6 +590,30 @@ TOPIC_SUGGESTIONS = {
         "FTX: The $32 Billion Crypto Fraud Built on Quickbooks",
         "Why Intel Lost Everything to TSMC and Nvidia"
     ],
+    "what_if": [
+        "What If Mehmed the Conqueror Had Lived 10 More Years?",
+        "What If All of Life Were a Matrix — How Much Computing Power Would It Take?",
+        "What If the Library of Alexandria Had Never Burned?",
+        "What If the Roman Empire Never Fell?",
+        "What If Nikola Tesla Had Unlimited Funding?",
+        "What If Constantinople Had Never Fallen in 1453?",
+        "What If Earth Had Two Moons?",
+        "What If the Internet Shut Down Permanently Tomorrow?",
+        "What If Humanity Never Discovered Oil?",
+        "What If the Speed of Light Were Only 100 km/h?"
+    ],
+    "what_if_tr": [
+        "Fatih Sultan Mehmet 10 Yıl Daha Yaşasaydı Ne Olurdu?",
+        "Tüm Bu Yaşam Bir Matrix Olsaydı Ne Kadar İşlem Gücü Gerekirdi?",
+        "İskenderiye Kütüphanesi Hiç Yanmasaydı İnsanlık Bugün Nerede Olurdu?",
+        "Roma İmparatorluğu Hiç Yıkılmasaydı Dünya Haritası Nasıl Olurdu?",
+        "Nikola Tesla Sınırsız Bütçeye Sahip Olsaydı Ne Değişirdi?",
+        "Işık Hızı Saniyede Sadece 100 km Olsaydı Evren Nasıl Görünürdü?",
+        "Dünya'nın İki Uydusu Olsaydı Yaşam Mümkün Olur muydu?",
+        "İnternet Yarın Kalıcı Olarak Kapansaydı İlk 30 Günde Ne Olurdu?",
+        "İnsanlık Petrolü Hiç Keşfetmeseydi Teknoloji Nasıl Gelişirdi?",
+        "Güneş 24 Saatliğine Yok Olsaydı Dünya'da Neler Yaşanırdı?"
+    ],
     "absurd_science": [
         "If the Universe is a Simulation, What Specs Would Its Computer Need?",
         "What If Every Human on Earth Jumped at the Exact Same Second?",
@@ -649,7 +697,9 @@ def _pick_topic(channel_config: dict) -> str:
         return random.choice(custom)
     lang = (channel_config.get("language") or "en").lower().strip()
     is_tr = (lang == "tr" or lang.startswith("tr"))
-    if category in ("absurd_science", "what_if", "whatif", "absurd_engineering"):
+    if category in ("what_if", "whatif", "ya_soyle_olsaydi", "alternate_history", "alternatif_tarih"):
+        pool = TOPIC_SUGGESTIONS.get("what_if_tr" if is_tr else "what_if", [])
+    elif category in ("absurd_science", "absurd_engineering"):
         pool = TOPIC_SUGGESTIONS.get("absurd_science", [])
     elif category in ("whatsapp_stories", "whatsapp_chat", "whatsapp"):
         pool = TOPIC_SUGGESTIONS.get("whatsapp_stories" if is_tr else "whatsapp_stories_en", [])
@@ -672,12 +722,15 @@ def _build_prompt(channel_config: dict, planned_topic: str = None) -> str:
     shorts_mode = channel_config.get("shorts_mode", False)
     
     # Resolve fully merged edit options (global settings + channel overrides)
+    raw_edit_opts = channel_config.get("edit_options") or {}
     try:
         from channel_manager import ChannelManager
         ch_mgr = ChannelManager()
         edit_options = ch_mgr.get_resolved_edit_options(channel_config.get("channel_id", ""))
+        if raw_edit_opts:
+            edit_options = {**edit_options, **{k: v for k, v in raw_edit_opts.items() if v is not None}}
     except Exception:
-        edit_options = channel_config.get("edit_options", {}) or {}
+        edit_options = dict(raw_edit_opts)
     
     # Calculate intro/outro duration
     intro_dur = 0.0
@@ -782,6 +835,28 @@ Additional critical requirements for YouTube Shorts:
 - Boost Engagement: The final scene's "narration" or the video's "description" MUST end with a compelling, open-ended question directed at the audience to encourage comments (e.g., "Sizce insanlık bir gün ışık hızını aşabilecek mi?").
 """
 
+    raw_edit_opts = channel_config.get("edit_options") or {}
+    narrative_enabled = (
+        raw_edit_opts.get("narrative_director", True) is not False
+        and edit_options.get("narrative_director", True) is not False
+    )
+    narrative_block = ""
+    if narrative_enabled and category not in ("whatsapp_stories", "whatsapp_chat", "whatsapp", "travel"):
+        try:
+            try:
+                from src.narrative_engine.narrative_blueprint import build_narrative_prompt_block
+            except ImportError:
+                from narrative_engine.narrative_blueprint import build_narrative_prompt_block
+            narrative_block = build_narrative_prompt_block(
+                category=category,
+                duration_sec=duration,
+                lang=lang,
+                topic=topic,
+                shorts_mode=shorts_mode,
+            )
+        except Exception:
+            narrative_block = ""
+
     if is_reddit_cat:
         story_mode_desc = f"YouTube Shorts ({duration:.0f} seconds) rapid-fire viral Reddit Story" if shorts_mode else f"full 2 to 3 minute ({duration:.0f} seconds) complete storytelling video"
         return f"""Write a viral, immersive Reddit Story script based on the question / topic: "{topic}"
@@ -816,7 +891,7 @@ Include root keys:
 - "author": A realistic Reddit username (e.g. "u/MidnightStoryTeller").
 - "upvotes": A viral upvote count string (e.g. "27.8k", "34.2k").
 - "question": The main curiosity-gap Reddit question / hook title in {lang_name}.
-
+{narrative_block}
 Respond ONLY with the JSON object.""", topic, lang_name
 
     if category == "story":
@@ -831,7 +906,7 @@ Each scene must contain:
 - "narration": A part of the script in {lang_name} (MUST be about {words_per_scene} words, engaging and descriptive).
 - "image_prompt": A detailed Stable Diffusion style prompt in English.
 - "emotion": The emotional tone (neutral/excited/dramatic/mysterious/happy/sad).
-
+{narrative_block}
 Respond ONLY with the JSON object.""", topic, lang_name
 
     if category == "travel":
@@ -882,7 +957,7 @@ Each scene must contain:
 - "visual_type": One of ["cockpit_hud", "atc_radar", "emergency_lockdown", "dossier_investigation", "flow_chain", "blueprint_spec", "stickman_reaction"].
 - "image_prompt": Technical schematic or cockpit instrument prompt in English.
 - "emotion": The emotional tone of this scene (choose from: dramatic, shocked, serious, tense, analytical).
-
+{narrative_block}
 Respond ONLY with the JSON object.""", topic, lang_name
 
     if category in ("crayon_combat", "military", "military_tech"):
@@ -906,7 +981,7 @@ CREATIVE MANDATE:
   * Act 4 (Scenes 25-{num_scenes}): The Pentagon Hearings & Battlefield Reality (Troops revert to simple solutions).
 - Narration: High energy, punchy spoken {lang_name}, witty and dramatic. Exactly ~55-75 words per scene.
 - Dialogue: Every scene MUST have a funny in-character quote for character_dialogue.
-
+{narrative_block}
 OUTPUT JSON FORMAT:
 Return valid JSON only matching:
 {{
@@ -965,10 +1040,34 @@ Each scene must contain:
 - "audio_cue": One of ["impact", "drop", "none"]; use a music drop sparingly for a verified reveal or deliberate comic pause.
 - "image_prompt": A dark slate financial aesthetic prompt in English.
 - "emotion": One of ["serious", "dramatic", "analytical", "shocking"].
-
+{narrative_block}
 Respond ONLY with the JSON object.""", topic, lang_name
         
-    if category in ("absurd_science", "what_if", "whatif", "absurd_engineering"):
+    if category in ("what_if", "whatif", "ya_soyle_olsaydi", "alternate_history", "alternatif_tarih"):
+        return f"""Generate a compelling, deeply researched "What If" (Ya Şöyle Olsaydı?) video essay script exploring counterfactual history OR simulation/scientific thought experiments.
+
+Subject: "{topic}"
+Language: {lang_name}
+Date: {today}
+
+STRICT REQUIREMENTS:
+- Identify the genre of "{topic}":
+  * If Alternate History (e.g., Mehmed the Conqueror living 10 more years, empires, historical turning points): anchor in real historical context before the divergence point, trace geopolitical/military/economic domino effects chronologically (Year 1 -> Year 5 -> Year 10 -> Century scale), and ground "image_prompt" / "media_query" in real searchable historical figures, maps, paintings, or monuments.
+  * If Simulation / Scientific Thought Experiment (e.g., life as a Matrix & required computing power, physics bottlenecks): break down actual FLOPS, memory, energy, or physical equations step-by-step with intuitive real-world analogies and optimization/glitch edge cases.
+- The script MUST consist of exactly {num_scenes} scenes covering:
+  * Scene 1: High-retention hook posing the exact "What If" fork.
+  * Scenes 2 to {num_scenes-2}: Chronological domino consequences or step-by-step math/physics breakdowns with concrete comparisons.
+  * Scene {num_scenes-1}: The ultimate turning point, geopolitical shockwave, or physical/computational bottleneck.
+  * Scene {num_scenes}: Thought-provoking conclusion and audience debate question.
+- Total narration across all scenes MUST be approximately {duration:.0f} seconds (~{word_count} words in {lang_name}).
+- Each scene narration MUST be about {words_per_scene} words in {lang_name}, gripping, clear, and well-paced.
+- Title, description, keywords, tags, and narrations MUST be in {lang_name}.
+- Include concise host/analyst annotations ("active_character": "HOST" / "ANALYST", "character_dialogue": sharp reaction lines).
+- "visual_type": One of ["blueprint_spec", "flow_chain", "split_comparison", "ticking_counter", "stickman_reaction", "chalkboard_equation"].
+{narrative_block}
+Respond ONLY with the JSON object.""", topic, lang_name
+
+    if category in ("absurd_science", "absurd_engineering"):
         return f"""Generate an entertaining, deeply researched scientific thought experiment & "What If" breakdown video essay script in the style of "Boş Kafa", Kurzgesagt, and Randall Munroe's What If (combining authentic physics/mathematical calculations with comedic stickman reactions, blueprint charts, and mind-blowing analogies).
 
 Subject: "{topic}"
@@ -987,7 +1086,7 @@ STRICT REQUIREMENTS:
 - The title, description, keywords, tags, and narrations MUST be in {lang_name}.
 - Include stickman character reactions ("active_character": "SCIENTIST" / "HOST", "character_dialogue": snappy humorous one-liners).
 - "visual_type": One of ["blueprint_spec", "flow_chain", "split_comparison", "ticking_counter", "stickman_reaction", "chalkboard_equation"].
-
+{narrative_block}
 Respond ONLY with the JSON object.""", topic, lang_name
     elif category in ("whatsapp_stories", "whatsapp_chat", "whatsapp"):
         ch_name = channel_config.get("name", "YazanYazana")
@@ -2312,7 +2411,13 @@ Ensure the new {count} topics:
 """
 
         category_instruction = ""
-        if category in ("absurd_science", "what_if", "whatif", "absurd_engineering"):
+        if category in ("what_if", "whatif", "ya_soyle_olsaydi", "alternate_history", "alternatif_tarih"):
+            category_instruction = """Crucial: The channel produces high-curiosity "What If" (Ya Şöyle Olsaydı?) video essays covering TWO core pillars:
+1. Alternate History counterfactuals (e.g. 'What If Mehmed the Conqueror Had Lived 10 More Years?' / 'Fatih Sultan Mehmet 10 Yıl Daha Yaşasaydı Ne Olurdu?', 'What If the Library of Alexandria Never Burned?').
+2. Simulation & Scientific Thought Experiments (e.g. 'What If All of Life Were a Matrix: How Much Computing Power Would It Take?' / 'Tüm Bu Yaşam Bir Matrix Olsaydı İşlem Gücü Ne Olurdu?', 'What If the Speed of Light Was 100 km/h?').
+Generate sharp, clickable 'baslik' titles framing a bold counterfactual question."""
+            keywords_instruction = "The 'anahtar_kelimeler' should be English historical or scientific search terms (e.g. 'mehmed the conqueror 1481 alternate history', 'simulation theory computing power flops', 'library of alexandria alternate history')."
+        elif category in ("absurd_science", "absurd_engineering"):
             category_instruction = """Crucial: The channel produces entertaining, mind-bending scientific thought experiments, "What If" breakdowns, and physics/simulation essays in the style of "Boş Kafa", Kurzgesagt, and Randall Munroe's What If (combining authentic physics, computational calculations, and funny stickman thought experiments).
 Generate fascinating thought experiment topics (e.g. 'What If the Universe is a Simulation: What are the Hardware Specs?', 'What If Everyone on Earth Jumped at Once?', 'What If We Dug a Tunnel Straight Through Earth?', 'What If the Speed of Light Was Just 100 km/h?', 'What If the Sun Vanished for 7 Days?').
 The 'baslik' should be catchy, mind-bending and high-curiosity."""

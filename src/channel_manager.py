@@ -6,6 +6,7 @@ channels.json dosyasını okur/yazar.
 
 from __future__ import annotations
 import json
+import re
 from pathlib import Path
 from datetime import datetime
 
@@ -488,6 +489,20 @@ CATEGORY_PRESETS: dict[str, dict] = {
             "outro_clip_path": None,
         }
     },
+    "what_if": {
+        "shorts_mode": False,
+        "schedule_hour": 19,
+        "transition": "parallax",
+        "edit_options": {
+            "video_duration": "480",
+            "kenburns_intensity": "0.025",
+            "hook_intro_effect": True,
+            "normalize_audio_loudness": True,
+            "youtube_category": "education",
+            "intro_clip_path": None,
+            "outro_clip_path": None,
+        }
+    },
     "absurd_science": {
         "shorts_mode": False,
         "schedule_hour": 18,
@@ -541,7 +556,9 @@ def normalize_category_name(category: str) -> str:
         return "crayon_combat"
     if c in ("tech_finance_essay", "crayon_capital", "finans", "finance", "ekonomi", "tech_essay"):
         return "tech_finance_essay"
-    if c in ("absurd_science", "what_if", "whatif", "eger_olsaydi", "simulasyon", "simulation", "absurd_engineering", "fizik", "bilim_deneyi"):
+    if c in ("what_if", "whatif", "ya_soyle_olsaydi", "eger_olsaydi", "alternate_history", "alternatif_tarih"):
+        return "what_if"
+    if c in ("absurd_science", "simulasyon", "simulation", "absurd_engineering", "fizik", "bilim_deneyi"):
         return "absurd_science"
     if c in ("music", "muzik", "connectome", "sinek_beyni"):
         return "music"
@@ -573,12 +590,47 @@ def get_category_preset(topic_category: str, language: str = "tr", channel_name:
 
 
 
-def get_localized_metadata(title: str, language: str = "tr", category: str = "reddit_stories", hook_summary: str = "") -> tuple[str, list[str]]:
-    """Kanal diline ve video kategorisine göre yerelleştirilmiş YouTube açıklama ve etiketlerini üretir."""
+def get_localized_metadata(
+    title: str,
+    language: str = "tr",
+    category: str = "reddit_stories",
+    hook_summary: str = "",
+    channel_config: dict | None = None,
+) -> tuple[str, list[str]]:
+    """Kanal diline, video kategorisine ve kanal kurallarına göre yerelleştirilmiş YouTube açıklama ve etiketlerini üretir."""
     lang = (language or "tr").lower().strip()
     cat = (category or "reddit_stories").lower().strip()
+    if cat in ("", "yuklenecek", "yuklenen", "arsiv") and isinstance(channel_config, dict):
+        cat = (channel_config.get("topic_category") or "reddit_stories").lower().strip()
     clean_title = (title or "Shorts").strip()
     hook_part = f"{hook_summary.strip()}...\n\n" if (hook_summary and len(hook_summary.strip()) > 20) else ""
+
+    ch_cfg = channel_config if isinstance(channel_config, dict) else {}
+    ch_name = str(ch_cfg.get("name") or "").strip()
+    ch_handle = str(ch_cfg.get("youtube_handle") or "").strip()
+    style_obj = ch_cfg.get("code_video_style") if isinstance(ch_cfg.get("code_video_style"), dict) else {}
+    meta_rules = style_obj.get("metadata_rules") if isinstance(style_obj.get("metadata_rules"), dict) else {}
+    rule_tags = [str(t).strip() for t in (meta_rules.get("default_tags") or []) if str(t).strip()]
+    rule_hashtags = [str(h).strip() for h in (meta_rules.get("default_hashtags") or []) if str(h).strip()]
+    forbidden_set = {str(t).strip().lower() for t in (meta_rules.get("forbidden_tags") or []) if str(t).strip()}
+
+    def _title_keywords(text: str, max_items: int = 4) -> list[str]:
+        stop_words = {
+            "ve", "ile", "bir", "bu", "şu", "için", "gibi", "daha", "çok", "ama", "fakat", "ya", "da",
+            "bölüm", "bolum", "part", "shorts", "film", "uzun", "video", "the", "and", "for", "with", "from", "into",
+        }
+        words = re.findall(r"[^\W_]{3,}", text, flags=re.UNICODE)
+        out: list[str] = []
+        seen: set[str] = set()
+        for w in words:
+            lw = w.lower()
+            if lw in stop_words or lw in seen:
+                continue
+            seen.add(lw)
+            out.append(w)
+            if len(out) >= max_items:
+                break
+        return out
 
     # 1. Reddit Hikayeleri
     if cat in ("reddit_stories", "reddit"):
@@ -685,8 +737,36 @@ def get_localized_metadata(title: str, language: str = "tr", category: str = "re
             desc = f"{clean_title}\n\nTeknoloji devlerinin çöküşleri, yapay zekâ balonu ve borsa skandallarının perde arkası. Derinlemesine araştırılmış finans ve teknoloji belgeselleri için abone olun! 🔔\n\n#Finans #Teknoloji #Ekonomi #Belgesel #YapayZeka #Girişimcilik #VideoEssay"
             tags = ["Finans", "Teknoloji", "Ekonomi", "Borsa", "YapayZeka", "Belgesel", "Girişimcilik", "VideoEssay"]
 
-    # 7. Absürt Fizik & "Eğer Gerçek Olsaydı" (Absurd Science & What If)
-    elif cat in ("absurd_science", "what_if", "whatif", "absurd_engineering"):
+    # 7. Ya Şöyle Olsaydı? (What If — Alternatif Tarih & Bilimsel Düşünce Deneyleri)
+    elif cat in ("what_if", "whatif", "ya_soyle_olsaydi", "alternate_history", "alternatif_tarih"):
+        if lang == "en":
+            desc = (
+                f"{clean_title}\n\n"
+                f"{hook_part}"
+                "What if key moments in history took a completely different turn — or reality itself ran as a massive simulation? "
+                "Deep counterfactual timelines, hard mathematical estimates, and vivid visual breakdowns exploring history, physics, and technology.\n\n"
+                "Subscribe and hit the bell for weekly 'What If' deep dives! 🔔\n\n"
+                "#WhatIf #AlternateHistory #SimulationTheory #ThoughtExperiment #History #Science #Documentary"
+            )
+            tags = [
+                "WhatIf", "AlternateHistory", "SimulationTheory", "ThoughtExperiment",
+                "History", "Science", "Documentary", "CounterfactualHistory", "Physics"
+            ]
+        else:
+            desc = (
+                f"{clean_title}\n\n"
+                f"{hook_part}"
+                "Tarihin dönüm noktaları bambaşka gelişseydi ne olurdu? Ya da tüm bu yaşam devasa bir Matrix simülasyonu olsaydı ne kadar işlem gücü gerekirdi? "
+                "Alternatif tarih senaryoları, bilimsel düşünce deneyleri ve matematiksel hesaplamalarla derinlemesine analizler! 🔔\n\n"
+                "#YaŞöyleOlsaydı #WhatIf #AlternatifTarih #Simülasyon #Matrix #Tarih #Bilim #DüşünceDeneyi"
+            )
+            tags = [
+                "YaŞöyleOlsaydı", "WhatIf", "AlternatifTarih", "Simülasyon",
+                "Matrix", "Tarih", "Bilim", "DüşünceDeneyi", "Belgesel"
+            ]
+
+    # 8. Absürt Fizik & "Eğer Gerçek Olsaydı" (Absurd Science)
+    elif cat in ("absurd_science", "absurd_engineering"):
         if lang == "en":
             desc = f"{clean_title}\n\nWhat if the universe is a simulation? What if everyone jumped at once? Mind-bending scientific thought experiments, mathematical breakdowns, and physics anomalies animated with stickman diagrams and blueprint schematics. Subscribe and hit the bell for weekly deep dives! 🔔\n\n#Physics #Science #WhatIf #Simulation #ThoughtExperiment #DeepDive #Documentary"
             tags = ["Physics", "Science", "WhatIf", "SimulationTheory", "ThoughtExperiment", "QuantumPhysics", "Engineering", "KurzgesagtStyle", "VideoEssay"]
@@ -752,23 +832,122 @@ def get_localized_metadata(title: str, language: str = "tr", category: str = "re
                 "Gezgin", "LetsTravel", "Keşfet", "SeyahatTüyoları", "ŞehirRehberi"
             ]
 
-    # 10. Genel / Uzay / Diğer
-    else:
+    # 10. Hikâye & Kısa Film (story)
+    elif cat in ("story", "stories", "hikaye", "masal", "short_story"):
+        ch_line_tr = f"Kanal: {ch_name}" + (f" ({ch_handle})" if ch_handle else "") + "\n" if ch_name else ""
+        ch_line_en = f"Channel: {ch_name}" + (f" ({ch_handle})" if ch_handle else "") + "\n" if ch_name else ""
         if lang == "en":
-            desc = f"{clean_title}\n\nDetailed breakdown and educational insights. Don't forget to like, subscribe, and turn on notifications for more content! 🔔\n\n#Education #Documentary #DeepDive"
-            tags = ["Education", "Documentary", "DeepDive", "Knowledge"]
-        elif lang == "de":
-            desc = f"{clean_title}\n\nAbonniere den Kanal und aktiviere die Glocke für weitere spannende Videos! 🔔\n\n#Wissen #Dokumentation #Recherche"
-            tags = ["Wissen", "Dokumentation", "Recherche", "Bildung"]
-        elif lang == "es":
-            desc = f"{clean_title}\n\n¡Suscríbete y activa las notificaciones para más videos interesantes! 🔔\n\n#Documental #Educacion #Historia"
-            tags = ["Documental", "Educacion", "Historia", "Investigacion"]
-        elif lang == "fr":
-            desc = f"{clean_title}\n\nAbonnez-vous et activez la cloche pour plus de vidéos passionnantes! 🔔\n\n#Documentaire #Histoire #Savoir"
-            tags = ["Documentaire", "Histoire", "Savoir", "Decouverte"]
+            desc = (
+                f"{clean_title}\n\n"
+                f"{hook_part}"
+                "An unforgettable real-life inspired story filled with emotion and unexpected turns. Subscribe and turn on notifications for new episodes! 🔔\n\n"
+                f"{ch_line_en}#TrueStory #AnimatedStory #ShortStory #Storytime #LifeStories"
+            )
+            tags = ["True Story", "Animated Story", "Short Story", "Storytime", "Life Stories"]
         else:
-            desc = f"{clean_title}\n\nDaha fazla kaliteli ve sürükleyici içerik için abone olmayı ve bildirimleri açmayı unutmayın! 🔔\n\n#Belgesel #İnceleme #Eğitim #Bilgi"
-            tags = ["Belgesel", "İnceleme", "Eğitim", "Bilgi", "DetaylıAnaliz"]
+            desc = (
+                f"{clean_title}\n\n"
+                f"{hook_part}"
+                "Yaşanmış duygulardan ve gerçek hayat kesitlerinden ilham alan bu hikâyenin devamını kaçırmamak için abone olmayı unutmayın! 🔔\n\n"
+                f"{ch_line_tr}#GerçekHikaye #SesliHikaye #HayatHikayeleri #Hikaye #AnimasyonHikaye"
+            )
+            tags = ["Gerçek Hikaye", "Sesli Hikaye", "Hayat Hikayeleri", "Kısa Hikaye", "Animasyon Hikaye", "Türkçe Hikaye"]
+
+    # 11. Komedi & Skeç (comedy)
+    elif cat in ("comedy", "komedi", "humor", "mizah", "sketch"):
+        if lang == "en":
+            desc = f"{clean_title}\n\n{hook_part}Hilarious animated comedy and relatable sketches! Subscribe for daily laughs! 😂🔔\n\n#Comedy #FunnyAnimation #Humor #SketchComedy"
+            tags = ["Comedy", "Funny Animation", "Humor", "Sketch Comedy", "Animated Comedy"]
+        else:
+            desc = f"{clean_title}\n\n{hook_part}Eğlenceli animasyon skeçler ve kahkaha dolu anlar! Abone olmayı unutmayın! 😂🔔\n\n#Komedi #Mizah #Eğlence #AnimasyonKomedi"
+            tags = ["Komedi", "Mizah", "Eğlence", "Animasyon Komedi", "Komik Hikaye"]
+
+    # 12. Oyun (gaming)
+    elif cat in ("gaming", "game", "games", "oyun", "gta"):
+        if lang == "en":
+            desc = f"{clean_title}\n\n{hook_part}Epic gaming moments and highlights! Subscribe and hit the bell for more gameplay! 🎮🔔\n\n#Gaming #Gameplay #VideoGames #GamingMoments"
+            tags = ["Gaming", "Gameplay", "GTA", "Gaming Moments", "Video Games"]
+        else:
+            desc = f"{clean_title}\n\n{hook_part}Efsane oyun anları ve eğlenceli sahneler! Abone olmayı unutmayın! 🎮🔔\n\n#Oyun #Gaming #OyunAnları #OyunHikayeleri"
+            tags = ["Oyun", "Gaming", "Oyun Anları", "Oyun Hikayeleri"]
+
+    # 13. Uzay & Bilimkurgu (space)
+    elif cat in ("space", "uzay", "astronomy", "cosmos"):
+        if lang == "en":
+            desc = f"{clean_title}\n\n{hook_part}Explore the wonders of space, astronomy, and the cosmos. Subscribe for more cosmic discoveries! 🚀🔔\n\n#Space #Astronomy #Universe #Cosmos #Science"
+            tags = ["Space", "Astronomy", "Universe", "Cosmos", "Astrophysics"]
+        else:
+            desc = f"{clean_title}\n\n{hook_part}Uzayın derinlikleri, astronomi ve evrenin sırları! Abone olmayı unutmayın! 🚀🔔\n\n#Uzay #Astronomi #Evren #Bilim #Kozmos"
+            tags = ["Uzay", "Astronomi", "Evren", "Bilim", "Kozmos"]
+
+    # 14. Açıkça Belgesel Kategorisi (documentary / belgesel)
+    elif cat in ("documentary", "belgesel"):
+        if lang == "en":
+            desc = f"{clean_title}\n\n{hook_part}In-depth documentary breakdown and research. Subscribe for more! 🔔\n\n#Documentary #DeepDive #Investigation"
+            tags = ["Documentary", "DeepDive", "Investigation", "History"]
+        else:
+            desc = f"{clean_title}\n\n{hook_part}Derinlemesine araştırma ve belgesel incelemesi. Abone olmayı unutmayın! 🔔\n\n#Belgesel #Araştırma #İnceleme"
+            tags = ["Belgesel", "Araştırma", "İnceleme", "Bilgi"]
+
+    # 15. Güvenli Nötr Fallback (Asla otomatik "Belgesel, İnceleme, Eğitim, Bilgi, DetaylıAnaliz" basmaz)
+    else:
+        title_kws = _title_keywords(clean_title, max_items=4)
+        base_prefix = [ch_name] if ch_name else []
+        if lang == "en":
+            desc = f"{clean_title}\n\n{hook_part}Watch till the end and share your thoughts in the comments! Subscribe for new videos! 🔔\n\n#Animation #Story #ShortFilm"
+            tags = base_prefix + title_kws + ["Animation", "Story", "Short Film"]
+        elif lang == "de":
+            desc = f"{clean_title}\n\n{hook_part}Abonniere den Kanal und aktiviere die Glocke für mehr Videos! 🔔\n\n#Animation #Geschichte #Kurzfilm"
+            tags = base_prefix + title_kws + ["Animation", "Geschichte", "Kurzfilm"]
+        elif lang == "es":
+            desc = f"{clean_title}\n\n{hook_part}¡Suscríbete y activa las notificaciones para más videos! 🔔\n\n#Animación #Historia #Cortometraje"
+            tags = base_prefix + title_kws + ["Animación", "Historia", "Cortometraje"]
+        elif lang == "fr":
+            desc = f"{clean_title}\n\n{hook_part}Abonnez-vous et activez la cloche pour plus de vidéos! 🔔\n\n#Animation #Histoire #CourtMétrage"
+            tags = base_prefix + title_kws + ["Animation", "Histoire", "CourtMétrage"]
+        else:
+            desc = f"{clean_title}\n\n{hook_part}Yeni videolar için abone olmayı ve bildirimleri açmayı unutmayın! 🔔\n\n#Animasyon #Hikaye #Türkçeİçerik"
+            tags = base_prefix + title_kws + ["Animasyon", "Hikaye", "Türkçe İçerik"]
+
+    # Kanal metadata_rules önceliklendirme ve yasaklı etiket temizliği
+    if rule_hashtags:
+        missing_hs = [h for h in rule_hashtags if h.lower() not in desc.lower()]
+        if missing_hs:
+            lines = desc.rstrip().splitlines()
+            if lines and lines[-1].strip().startswith("#"):
+                existing_hs = lines[-1].split()
+                combined = list(dict.fromkeys(rule_hashtags + existing_hs))
+                lines[-1] = " ".join(combined[:6])
+                desc = "\n".join(lines)
+            else:
+                desc = f"{desc.rstrip()}\n\n{' '.join(rule_hashtags)}"
+
+    if rule_tags:
+        merged: list[str] = []
+        seen_tags: set[str] = set()
+        for t in (rule_tags + list(tags)):
+            t_clean = str(t).strip()
+            if not t_clean:
+                continue
+            t_low = t_clean.lower()
+            if t_low in forbidden_set or t_low in seen_tags:
+                continue
+            seen_tags.add(t_low)
+            merged.append(t_clean)
+        tags = merged[:15]
+    else:
+        deduped: list[str] = []
+        seen_tags = set()
+        for t in list(tags):
+            t_clean = str(t).strip()
+            if not t_clean:
+                continue
+            t_low = t_clean.lower()
+            if t_low in forbidden_set or t_low in seen_tags:
+                continue
+            seen_tags.add(t_low)
+            deduped.append(t_clean)
+        tags = deduped[:15]
 
     return desc, tags
 
@@ -785,11 +964,20 @@ def is_bogus_fallback(desc: str, tags: list, language: str = "tr", category: str
     lang = (language or "tr").lower().strip()
     cat = (category or "reddit_stories").lower().strip()
 
-    # 1. Kategori WhatsApp değilse ama açıklamada WhatsApp geçiyorsa hatalıdır
+    # 1. Kategori WhatsApp değilse yalnızca bilinen eski WhatsApp/BiDublaj şablon sızıntılarını yakala
+    #    (Gerçek hikâye özetlerinde "WhatsApp mesajı/şakası" gibi normal olay anlatımları reddedilmez)
     if cat not in ("whatsapp_stories", "whatsapp", "whatsapp_chat"):
-        if "whatsapp" in desc_lower or "gülmekten kırıp geçiren" in desc_lower or "#whatsapp" in desc_lower:
+        leaked_whatsapp_signatures = (
+            "gülmekten kırıp geçiren",
+            "kendi yazmış ve seslendirmiş olduğumuz özgün ve eğlenceli mesajlaşma diyaloglarını",
+            "eğlenceli mesajlaşma diyaloglarını paylaşıyoruz",
+            "#whatsapp #diyalog",
+            "#whatsapp #komedi",
+            "bidublaj",
+        )
+        if any(sig in desc_lower for sig in leaked_whatsapp_signatures):
             return True
-        if any(str(t).lower() in ("bidublaj", "whatsapp", "diyalog") for t in tags_list):
+        if any(str(t).lower().strip() in ("bidublaj", "whatsapp", "whatsappstories", "whatsapp stories") for t in tags_list):
             return True
 
     # 2. Dil Türkçe DEĞİLSE (örn: en, de, es, fr kanallarında):
@@ -930,6 +1118,12 @@ class ChannelManager:
         }
         if existing_channel.get("code_video_style"):
             channel["code_video_style"] = existing_channel["code_video_style"]
+        if existing_channel.get("cadence") is not None:
+            channel["cadence"] = existing_channel["cadence"]
+        if existing_channel.get("preferred_studio") is not None:
+            channel["preferred_studio"] = existing_channel["preferred_studio"]
+        if existing_channel.get("pulse_notes") is not None:
+            channel["pulse_notes"] = existing_channel["pulse_notes"]
         if existing_channel.get("story_profile"):
             channel["story_profile"] = _deep_merge_dict(DEFAULT_STORY_PROFILE, existing_channel.get("story_profile") or {})
         elif str(topic_category).lower() == "story":
@@ -952,12 +1146,13 @@ class ChannelManager:
                 },
             )
         # Var mı kontrol et
+        out_dir = self.ensure_channel_output_dirs(channel_id)
         self._data["channels"] = [
             c for c in self._data["channels"] if c["channel_id"] != channel_id
         ]
         self._data["channels"].append(channel)
         self._save()
-        print(f"[MANAGER] Kanal eklendi: {name} ({channel_id})")
+        print(f"[MANAGER] Kanal eklendi: {name} ({channel_id}) -> {out_dir}")
 
         # Çöp adam veya infografik kanalları için özel anlatıcı ve profil avatarını otomatik oluştur
         norm_cat = normalize_category_name(topic_category)
@@ -1024,6 +1219,84 @@ class ChannelManager:
             if c["channel_id"] == channel_id:
                 c["active"] = active
         self._save()
+
+    def _resolve_output_root(self) -> Path:
+        """Kanal çıktı klasörlerinin kök dizinini (prod ayar veya test izole dizin) döner."""
+        if self.config_path.resolve() == Path(DEFAULT_CHANNELS_FILE).resolve():
+            cfg_out = "output"
+            try:
+                try:
+                    from src.settings_manager import SettingsManager
+                except ImportError:
+                    from settings_manager import SettingsManager
+                cfg_out = SettingsManager().get("output_dir", "output") or "output"
+            except Exception:
+                cfg_out = "output"
+            p = Path(cfg_out)
+            return p.resolve() if p.is_absolute() else (_PROJ_ROOT / p).resolve()
+        return (self.config_path.resolve().parent.parent / "output").resolve()
+
+    def ensure_channel_output_dirs(
+        self,
+        channel_id: str,
+        output_root: Path | str | None = None,
+    ) -> Path:
+        """Kanalın output/<channel_id>/ ve standart alt klasörlerini (yuklenecek, yuklenen, kontrol) oluşturur."""
+        if not isinstance(channel_id, str):
+            raise ValueError("Geçersiz kanal kimliği.")
+        cid = channel_id.strip()
+        if not cid or cid in (".", "..") or cid.startswith(".") or "/" in cid or "\\" in cid or ".." in cid:
+            raise ValueError(f"Güvensiz veya geçersiz kanal kimliği: {channel_id!r}")
+
+        base = Path(output_root).resolve() if output_root is not None else self._resolve_output_root()
+        ch_dir = (base / cid).resolve()
+        if not ch_dir.is_relative_to(base) or ch_dir == base:
+            raise ValueError(f"Geçersiz kanal çıktı yolu: {channel_id!r}")
+
+        ch_dir.mkdir(parents=True, exist_ok=True)
+        for sub in ("yuklenecek", "yuklenen", "kontrol"):
+            (ch_dir / sub).mkdir(exist_ok=True)
+        return ch_dir
+
+    VALID_CADENCES = {"daily", "every_2_days", "twice_weekly", "weekly", "paused"}
+    VALID_PREFERRED_STUDIOS = {
+        "",
+        "stickman_folder",
+        "automation",
+        "story_studio",
+        "sim_film_studio",
+        "dashboard",
+    }
+
+    def update_channel_pulse_settings(
+        self,
+        channel_id: str,
+        cadence: str | None = None,
+        preferred_studio: str | None = None,
+        pulse_notes: str | None = None,
+        active: bool | None = None,
+    ) -> dict | None:
+        """Kanal Nabzı (tempo, varsayılan stüdyo, notlar, aktiflik) ayarlarını günceller."""
+        if cadence is not None and cadence not in self.VALID_CADENCES:
+            raise ValueError(f"Geçersiz tempo değeri: {cadence}")
+        if preferred_studio is not None and preferred_studio not in self.VALID_PREFERRED_STUDIOS:
+            raise ValueError(f"Geçersiz stüdyo değeri: {preferred_studio}")
+
+        ch = self.get_channel(channel_id)
+        if not ch:
+            return None
+
+        if cadence is not None:
+            ch["cadence"] = cadence
+        if preferred_studio is not None:
+            ch["preferred_studio"] = preferred_studio
+        if pulse_notes is not None:
+            ch["pulse_notes"] = str(pulse_notes)
+        if active is not None:
+            ch["active"] = bool(active)
+
+        self._save()
+        return ch
 
     def get_resolved_edit_options(self, channel_id: str) -> dict:
         """

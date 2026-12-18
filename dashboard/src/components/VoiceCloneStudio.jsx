@@ -26,10 +26,25 @@ const PERSONA_PRESETS = [
   { id: "elder_female", name: "👵 Yaşlı Kadın (Nine)", pitch: 8, formant: 1.06 },
 ];
 
+const DEFAULT_EMOTIONS = [
+  { id: "neutral", label: "Otomatik / Normal" },
+  { id: "whisper", label: "Fısıltı" },
+  { id: "angry", label: "Öfke" },
+  { id: "scared", label: "Korku" },
+  { id: "happy", label: "Mutluluk" },
+  { id: "excited", label: "Heyecanlı" },
+  { id: "sad", label: "Hüzün / Üzgün" },
+  { id: "dramatic", label: "Dramatik / Gizemli" },
+  { id: "laughing", label: "Kahkaha / Neşeli" },
+];
+
 export default function VoiceCloneStudio({ onVoiceActivated }) {
   const [clones, setClones] = useState([]);
   const [activeId, setActiveId] = useState("");
   const [device, setDevice] = useState("mps");
+  const [ttsEngine, setTtsEngine] = useState("voxcpm2");
+  const [voxcpm2Available, setVoxcpm2Available] = useState(true);
+  const [emotionOptions, setEmotionOptions] = useState(DEFAULT_EMOTIONS);
   const [loading, setLoading] = useState(true);
 
   // Form state
@@ -50,6 +65,8 @@ export default function VoiceCloneStudio({ onVoiceActivated }) {
   const [testText, setTestText] = useState("Bugün havacılık tarihinin en büyük gizemlerinden birini inceliyoruz.");
   const [testLang, setTestLang] = useState("auto");
   const [testPersona, setTestPersona] = useState("male");
+  const [testEmotion, setTestEmotion] = useState("neutral");
+  const [testEngine, setTestEngine] = useState("");
   const [testingAudio, setTestingAudio] = useState(false);
   const [testAudioUrl, setTestAudioUrl] = useState(null);
 
@@ -62,6 +79,9 @@ export default function VoiceCloneStudio({ onVoiceActivated }) {
         setClones(data.clones || []);
         setActiveId(data.active_id || "");
         setDevice(data.device || "mps");
+        if (data.tts_engine) setTtsEngine(data.tts_engine);
+        if (typeof data.voxcpm2_available === "boolean") setVoxcpm2Available(data.voxcpm2_available);
+        if (Array.isArray(data.emotions) && data.emotions.length > 0) setEmotionOptions(data.emotions);
       }
     } catch (err) {
       console.error("Ses klonları alınamadı:", err);
@@ -232,6 +252,8 @@ export default function VoiceCloneStudio({ onVoiceActivated }) {
           lang: testLang,
           pitch: activePersona.pitch,
           formant: activePersona.formant,
+          emotion: testEmotion && testEmotion !== "neutral" ? testEmotion : null,
+          tts_engine: testEngine || null,
         }),
       });
       if (res.ok) {
@@ -319,6 +341,24 @@ export default function VoiceCloneStudio({ onVoiceActivated }) {
               <CheckCircle2 size={12} />
               Sıfır API Maliyeti
             </span>
+            {voxcpm2Available && (
+              <span
+                className="chip"
+                style={{
+                  fontSize: 11,
+                  padding: "4px 10px",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 5,
+                  background: ttsEngine === "voxcpm2" ? "rgba(34, 197, 94, 0.16)" : "rgba(148, 163, 184, 0.14)",
+                  color: ttsEngine === "voxcpm2" ? "#4ade80" : "var(--text-secondary)",
+                  border: `1px solid ${ttsEngine === "voxcpm2" ? "rgba(34, 197, 94, 0.35)" : "rgba(148, 163, 184, 0.25)"}`,
+                }}
+              >
+                <Sparkles size={12} />
+                VoxCPM2 48kHz Duygulu (Apache-2.0){ttsEngine === "voxcpm2" ? " · Aktif" : ""}
+              </span>
+            )}
           </div>
         </div>
       </div>
@@ -733,12 +773,12 @@ export default function VoiceCloneStudio({ onVoiceActivated }) {
                     <div style={{ fontSize: 11.5, fontWeight: 600, color: "var(--text-primary)", marginBottom: 6 }}>
                       🎙️ Özel Cümle Testi — {c.name}
                     </div>
-                    <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                    <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                       <select
                         value={testLang}
                         onChange={(e) => setTestLang(e.target.value)}
                         className="form-input"
-                        style={{ width: 125, fontSize: 11.5, padding: "6px 8px", background: "rgba(15, 23, 42, 0.6)" }}
+                        style={{ width: 120, fontSize: 11.5, padding: "6px 8px", background: "rgba(15, 23, 42, 0.6)" }}
                         disabled={testingAudio}
                       >
                         <option value="auto">🌐 Otomatik</option>
@@ -756,7 +796,7 @@ export default function VoiceCloneStudio({ onVoiceActivated }) {
                         value={testPersona}
                         onChange={(e) => setTestPersona(e.target.value)}
                         className="form-input"
-                        style={{ width: 175, fontSize: 11.5, padding: "6px 8px", background: "rgba(15, 23, 42, 0.6)" }}
+                        style={{ width: 165, fontSize: 11.5, padding: "6px 8px", background: "rgba(15, 23, 42, 0.6)" }}
                         disabled={testingAudio}
                         title="Karakter, yaş ve cinsiyet tonlaması"
                       >
@@ -766,13 +806,39 @@ export default function VoiceCloneStudio({ onVoiceActivated }) {
                           </option>
                         ))}
                       </select>
+                      <select
+                        value={testEmotion}
+                        onChange={(e) => setTestEmotion(e.target.value)}
+                        className="form-input"
+                        style={{ width: 155, fontSize: 11.5, padding: "6px 8px", background: "rgba(15, 23, 42, 0.6)" }}
+                        disabled={testingAudio}
+                        title="Konuşma duygusu / tonlaması"
+                      >
+                        {emotionOptions.map((em) => (
+                          <option key={em.id} value={em.id}>
+                            🎭 {em.label}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        value={testEngine}
+                        onChange={(e) => setTestEngine(e.target.value)}
+                        className="form-input"
+                        style={{ width: 145, fontSize: 11.5, padding: "6px 8px", background: "rgba(15, 23, 42, 0.6)" }}
+                        disabled={testingAudio}
+                        title="Seslendirme motoru seçimi"
+                      >
+                        <option value="">Aktif Motor ({ttsEngine === "voxcpm2" ? "VoxCPM2" : "Chatterbox"})</option>
+                        {voxcpm2Available && <option value="voxcpm2">VoxCPM2 (Duygulu)</option>}
+                        <option value="chatterbox">Chatterbox</option>
+                      </select>
                       <input
                         type="text"
                         className="form-input"
-                        style={{ flex: 1, fontSize: 12, padding: "6px 10px" }}
+                        style={{ flex: 1, minWidth: 220, fontSize: 12, padding: "6px 10px" }}
                         value={testText}
                         onChange={(e) => setTestText(e.target.value)}
-                        placeholder="Klonlanan sesin okumasını istediğiniz cümleyi yazın..."
+                        placeholder="Örn: [fısıltı] Sessiz ol... [öfke] Kim var orada?!"
                         disabled={testingAudio}
                       />
                       <button
@@ -784,6 +850,9 @@ export default function VoiceCloneStudio({ onVoiceActivated }) {
                       >
                         {testingAudio ? "Sentezleniyor..." : "Konuştur / Dinle"}
                       </button>
+                    </div>
+                    <div style={{ fontSize: 10.5, color: "var(--text-muted)", marginTop: 6 }}>
+                      İpucu: Metin içine <code>[fısıltı]</code>, <code>[öfke]</code>, <code>[korku]</code>, <code>[mutlu]</code> yazarak tek cümlede duygu geçişi yapabilirsiniz.
                     </div>
 
                     {testAudioUrl && (

@@ -29,11 +29,63 @@ TEMP_DIR = CLONES_DIR / "temp"
 REGISTRY_FILE = CLONES_DIR / "registry.json"
 
 SAFE_DEFAULT_CLONE_ID = "vc_1792868444"
+BANNED_CLONE_IDS = {
+    "vc_1792868444",
+    "vc_alienes_kayit3_hybrid",
+    "vc_alienes_rvc",
+}
 BLOCKED_COPYRIGHT_CLONE_IDS = {
     "vc_hybrid_marcus_chris_enes",
     "vc_ttsmaker_enes_hybrid",
     "vc_ttsmaker_female_hybrid",
 }
+
+
+def blend_speaker_embeddings(
+    tensors: List[torch.Tensor],
+    weights: List[float],
+) -> torch.Tensor:
+    """Blend speaker embeddings cleanly via SLERP (2 inputs) or L2-normalized barycentric mixing (3+).
+
+    Preserves the weighted average L2 magnitude so Chatterbox T3 and S3Gen conditionals
+    maintain natural timbre energy without norm collapse.
+    """
+    if not tensors or len(tensors) != len(weights):
+        raise ValueError("tensors and weights must be non-empty and equal length")
+
+    clean_weights = [float(w) for w in weights]
+    w_sum = sum(clean_weights)
+    if w_sum <= 0.0:
+        raise ValueError("weights sum must be positive")
+    wn = [w / w_sum for w in clean_weights]
+
+    float_tensors = [t.detach().to(dtype=torch.float32, device="cpu") for t in tensors]
+    ref_shape = float_tensors[0].shape
+    flat_vecs = [t.reshape(-1) for t in float_tensors]
+    norms = [float(torch.linalg.vector_norm(v).clamp_min(1e-8).item()) for v in flat_vecs]
+    unit_vecs = [v / n for v, n in zip(flat_vecs, norms)]
+    target_norm = sum(w * n for w, n in zip(wn, norms))
+
+    if len(unit_vecs) == 2:
+        u0, u1 = unit_vecs
+        dot = float(torch.clamp(torch.dot(u0, u1), -0.9995, 0.9995).item())
+        omega = float(torch.acos(torch.tensor(dot)).item())
+        if omega < 1e-4:
+            blended_unit = wn[0] * u0 + wn[1] * u1
+        else:
+            sin_omega = float(torch.sin(torch.tensor(omega)).item())
+            t = wn[1]
+            c0 = float(torch.sin(torch.tensor((1.0 - t) * omega)).item()) / sin_omega
+            c1 = float(torch.sin(torch.tensor(t * omega)).item()) / sin_omega
+            blended_unit = c0 * u0 + c1 * u1
+    else:
+        blended_unit = torch.zeros_like(unit_vecs[0])
+        for w, u in zip(wn, unit_vecs):
+            blended_unit = blended_unit + (w * u)
+
+    blended_norm = torch.linalg.vector_norm(blended_unit).clamp_min(1e-8)
+    blended_vec = (blended_unit / blended_norm) * target_norm
+    return blended_vec.reshape(ref_shape).to(dtype=tensors[0].dtype)
 
 def resolve_safe_clone_id(clone_id: Optional[str]) -> Optional[str]:
     """Blocks third-party / triple-hybrid voice IDs and redirects safely to clean local clones."""
@@ -88,14 +140,23 @@ class VoiceCloneManager:
             logger.warning(f"Registry okunamadı: {e}")
 
         # Otomatik tarama: Klasörlerde meta.json varsa ve listede yoksa ekle (telif engelli klonlar hariç)
-        data["clones"] = [
+        raw_clones = [
             c for c in (data.get("clones") or [])
-            if isinstance(c, dict) and c.get("id") not in BLOCKED_COPYRIGHT_CLONE_IDS
+            if isinstance(c, dict) and c.get("id") and c.get("id") not in BLOCKED_COPYRIGHT_CLONE_IDS
         ]
+        deduped_by_id: Dict[str, Dict[str, Any]] = {}
+        for entry in raw_clones:
+            cid = str(entry.get("id"))
+            if cid in deduped_by_id:
+                del deduped_by_id[cid]
+            deduped_by_id[cid] = entry
+        had_duplicates = len(deduped_by_id) != len(raw_clones)
+        data["clones"] = list(deduped_by_id.values())
+
         if data.get("active_id") in BLOCKED_COPYRIGHT_CLONE_IDS or not data.get("active_id"):
             data["active_id"] = SAFE_DEFAULT_CLONE_ID
 
-        known_ids = {c.get("id") for c in data.get("clones", []) if isinstance(c, dict)}
+        known_ids = set(deduped_by_id.keys())
         found_any_new = False
         if CLONES_DIR.exists():
             for folder in CLONES_DIR.iterdir():
@@ -105,9 +166,11 @@ class VoiceCloneManager:
                         try:
                             with open(meta_p, "r", encoding="utf-8") as mf:
                                 meta = json.load(mf)
-                                if meta.get("id") not in BLOCKED_COPYRIGHT_CLONE_IDS:
+                                meta_id = str(meta.get("id") or folder.name)
+                                if meta_id not in BLOCKED_COPYRIGHT_CLONE_IDS and meta_id not in known_ids:
                                     data.setdefault("clones", []).append(meta)
                                     known_ids.add(folder.name)
+                                    known_ids.add(meta_id)
                                     found_any_new = True
                         except Exception as me:
                             logger.warning(f"Meta okunamadı: {meta_p} -> {me}")
@@ -124,7 +187,7 @@ class VoiceCloneManager:
                     if local_cand.exists() and (not cur_v or not os.path.exists(str(cur_v))):
                         c[key] = str(local_cand)
 
-        if found_any_new:
+        if found_any_new or had_duplicates:
             self._write_registry(data)
 
         return data
@@ -182,10 +245,11 @@ class VoiceCloneManager:
         reg["active_id"] = clone_id
         self._write_registry(reg)
 
-        # settings_manager'a kaydet
+        # settings_manager'a kaydet (mevcut voxcpm2 seçimini koru; boş/edge-tts ise uygun motoru seç)
         voice_path = found.get("voice_pt_path") or found.get("voice_wav_path")
+        target_engine = self._resolve_clone_tts_engine()
         update_dict = {
-            "tts_engine": "chatterbox",
+            "tts_engine": target_engine,
             "chatterbox_voice": str(voice_path),
             "active_voice_clone_id": clone_id,
             "rvc_pth_path": str(found.get("rvc_pth_path") or ""),
@@ -363,13 +427,12 @@ class VoiceCloneManager:
                 json.dump(meta, f, indent=2, ensure_ascii=False)
 
             reg = self._read_registry()
+            reg["clones"] = [c for c in reg.get("clones", []) if c.get("id") != clone_id]
             reg["clones"].append(meta)
+            self._write_registry(reg)
             # Eğer kayıtlı aktif ses yoksa doğrudan aktif et
             if not reg.get("active_id"):
-                reg["active_id"] = clone_id
                 self.activate_clone(clone_id)
-            else:
-                self._write_registry(reg)
 
             self._update_job(
                 job_id,
@@ -499,8 +562,9 @@ class VoiceCloneManager:
         pitch: Perde kaydırma (-24..24)
         formant: Ses yolu uzunluğu (1.0 = normal, 1.25 = çocuk, 0.92 = yaşlı)
         """
-        applio_python = Path("/Users/alienes/Applio/env/bin/python")
-        applio_core = Path("/Users/alienes/Applio/core.py")
+        applio_dir = Path(os.environ.get("APPLIO_DIR", str(Path.home() / "Applio")))
+        applio_python = applio_dir / "env" / "bin" / "python"
+        applio_core = applio_dir / "core.py"
         if not (applio_python.exists() and applio_core.exists()):
             logger.warning(f"Applio ortamı bulunamadı: {applio_python}")
             return False
@@ -543,6 +607,34 @@ class VoiceCloneManager:
             logger.error(f"RVC inference hatası: {e}")
             return False
 
+    def _resolve_clone_tts_engine(self, explicit_engine: Optional[str] = None) -> str:
+        """Resolve whether local voice clones should use VoxCPM2 (if available) or Chatterbox."""
+        try:
+            from voxcpm2_generator import VoxCPM2AudioGenerator
+        except ImportError:
+            from src.voxcpm2_generator import VoxCPM2AudioGenerator
+
+        cur_setting = ""
+        try:
+            from settings_manager import SettingsManager
+            cur_setting = str(SettingsManager().get("tts_engine", "") or "").strip().lower()
+        except Exception:
+            try:
+                from src.settings_manager import SettingsManager
+                cur_setting = str(SettingsManager().get("tts_engine", "") or "").strip().lower()
+            except Exception:
+                cur_setting = ""
+
+        req = str(explicit_engine or cur_setting or "").strip().lower()
+        vox_ok = VoxCPM2AudioGenerator.is_available()
+        if req == "voxcpm2":
+            return "voxcpm2" if vox_ok else "chatterbox"
+        if req == "chatterbox":
+            return "chatterbox"
+        if not req or req == "edge-tts":
+            return "voxcpm2" if vox_ok else "chatterbox"
+        return "chatterbox"
+
     def synthesize_speech(
         self,
         text: str,
@@ -553,8 +645,11 @@ class VoiceCloneManager:
         clone_id: Optional[str] = None,
         style: str = "default",
         role: Optional[str] = None,
+        emotion: Optional[str] = None,
+        instruct: Optional[str] = None,
+        tts_engine: Optional[str] = None,
     ) -> bool:
-        """Belirtilen metni aktif veya seçili klon ses ile (Chatterbox + Applio RVC + Watermark) sentezler.
+        """Belirtilen metni aktif veya seçili klon ses ile (VoxCPM2 / Chatterbox + RVC + Watermark) sentezler.
         Çıktıyı doğrudan output_path dosyasına kaydeder.
         """
         reg = self._read_registry()
@@ -573,10 +668,16 @@ class VoiceCloneManager:
             "zh", "pt", "nl", "pl", "sv", "da", "no", "fi", "el", "he", "hi"
         }
 
+        try:
+            from voxcpm2_generator import VoxCPM2AudioGenerator, strip_emotion_tags
+        except ImportError:
+            from src.voxcpm2_generator import VoxCPM2AudioGenerator, strip_emotion_tags
+
+        detect_src = strip_emotion_tags(text) or text
         if not lang or lang == "auto":
             try:
                 from langdetect import detect
-                detected_lang = detect(text[:600])
+                detected_lang = detect(detect_src[:600])
                 if detected_lang in SUPPORTED_CHATTERBOX_LANGS:
                     lang = detected_lang
                     logger.info(f"[SYNTH] 🌐 Dil otomatik algılandı: {lang}")
@@ -586,50 +687,80 @@ class VoiceCloneManager:
                 logger.warning(f"Dil algılama uyarısı: {det_err}, varsayılan 'tr' kullanılıyor.")
                 lang = "tr"
 
-        if lang.lower().strip() == "tr":
-            try:
-                from text_normalizer import normalize_turkish_tts_text
-                text = normalize_turkish_tts_text(text)
-            except Exception:
-                pass
-
-        prompt_candidates = [
-            clone.get("voice_pt_path"),
-            clone.get("voice_wav_path"),
-            str(CLONES_DIR / target_id / "voice.pt"),
-            str(CLONES_DIR / target_id / "voice.wav"),
-        ]
-        # On pure CPU (e.g. Linux ARM64 VPS), prefer portable WAV prompt if .pt was saved on MPS
-        if self.get_device() == "cpu":
-            prompt_candidates = [
-                clone.get("voice_wav_path"),
-                str(CLONES_DIR / target_id / "voice.wav"),
-                clone.get("voice_pt_path"),
-                str(CLONES_DIR / target_id / "voice.pt"),
-            ]
-        prompt_path = next((p for p in prompt_candidates if p and os.path.exists(str(p))), None)
+        engine = self._resolve_clone_tts_engine(tts_engine)
         out_p = Path(output_path).resolve()
         out_p.parent.mkdir(parents=True, exist_ok=True)
         base_out = out_p.parent / f"base_{out_p.stem}_{int(time.time()*1000)%100000}.wav"
 
-        from chatterbox_generator import ChatterboxAudioGenerator
-        gen = ChatterboxAudioGenerator()
-        ok, _ = gen.generate(
-            text=text,
-            lang=lang,
-            output_path=str(base_out),
-            audio_prompt_path=str(prompt_path) if prompt_path and os.path.exists(str(prompt_path)) else None,
-            style=style,
-            role=role,
-        )
-        if not ok or not base_out.exists():
-            logger.error("[VoiceCloneManager] Taban Chatterbox sesi üretilemedi.")
-            return False
+        used_voxcpm2 = False
+        if engine == "voxcpm2":
+            wav_candidates = [
+                clone.get("voice_wav_path"),
+                str(CLONES_DIR / target_id / "voice.wav"),
+            ]
+            wav_prompt = next((p for p in wav_candidates if p and os.path.exists(str(p))), None)
+            try:
+                vox_gen = VoxCPM2AudioGenerator()
+                ok_vox, _ = vox_gen.generate(
+                    text=text,
+                    lang=lang,
+                    output_path=str(base_out),
+                    audio_prompt_path=wav_prompt,
+                    style=style,
+                    role=role,
+                    emotion=emotion,
+                    instruct=instruct,
+                )
+                if ok_vox and base_out.exists() and base_out.stat().st_size > 500:
+                    used_voxcpm2 = True
+                else:
+                    logger.warning("[VoiceCloneManager] VoxCPM2 ses üretemedi, Chatterbox'a dönülüyor.")
+            except Exception as vox_err:
+                logger.warning(f"[VoiceCloneManager] VoxCPM2 hatası ({vox_err}), Chatterbox'a dönülüyor.")
 
-        # Eğer RVC modeli varsa, sesi Applio RVC modeli ile giydir
+        if not used_voxcpm2:
+            cb_text = strip_emotion_tags(text)
+            if lang.lower().strip() == "tr":
+                try:
+                    from text_normalizer import normalize_turkish_tts_text
+                    cb_text = normalize_turkish_tts_text(cb_text)
+                except Exception:
+                    pass
+
+            prompt_candidates = [
+                clone.get("voice_pt_path"),
+                clone.get("voice_wav_path"),
+                str(CLONES_DIR / target_id / "voice.pt"),
+                str(CLONES_DIR / target_id / "voice.wav"),
+            ]
+            # On pure CPU (e.g. Linux ARM64 VPS), prefer portable WAV prompt if .pt was saved on MPS
+            if self.get_device() == "cpu":
+                prompt_candidates = [
+                    clone.get("voice_wav_path"),
+                    str(CLONES_DIR / target_id / "voice.wav"),
+                    clone.get("voice_pt_path"),
+                    str(CLONES_DIR / target_id / "voice.pt"),
+                ]
+            prompt_path = next((p for p in prompt_candidates if p and os.path.exists(str(p))), None)
+
+            from chatterbox_generator import ChatterboxAudioGenerator
+            gen = ChatterboxAudioGenerator()
+            ok, _ = gen.generate(
+                text=cb_text,
+                lang=lang,
+                output_path=str(base_out),
+                audio_prompt_path=str(prompt_path) if prompt_path and os.path.exists(str(prompt_path)) else None,
+                style=style,
+                role=role,
+            )
+            if not ok or not base_out.exists():
+                logger.error("[VoiceCloneManager] Taban Chatterbox sesi üretilemedi.")
+                return False
+
+        # VoxCPM2 zaten voice.wav'ı doğrudan klonlayıp fısıltı/duygu ürettiği için RVC atlanır
         pth = clone.get("rvc_pth_path")
         idx = clone.get("rvc_index_path")
-        if pth and idx and os.path.exists(pth) and os.path.exists(idx):
+        if (not used_voxcpm2) and pth and idx and os.path.exists(pth) and os.path.exists(idx):
             rvc_ok = self.run_rvc_inference(str(base_out), str(out_p), pth, idx, pitch=pitch, formant=formant)
             if rvc_ok and out_p.exists():
                 try:
@@ -644,12 +775,13 @@ class VoiceCloneManager:
             if pitch and int(pitch) != 0:
                 p_val = int(pitch)
                 scale = 2.0 ** (p_val / 12.0)
+                target_sr = 48000 if used_voxcpm2 else 24000
                 cmd_p = [
                     "ffmpeg", "-y", "-i", str(base_out),
-                    "-af", f"asetrate=24000*{scale:.4f},atempo={1.0/scale:.4f},aresample=24000",
+                    "-af", f"asetrate={target_sr}*{scale:.4f},atempo={1.0/scale:.4f},aresample={target_sr}",
                     str(out_p)
                 ]
-                res_p = subprocess.run(cmd_p, capture_output=True)
+                subprocess.run(cmd_p, capture_output=True)
                 if not out_p.exists() or out_p.stat().st_size < 1000:
                     shutil.move(str(base_out), str(out_p))
                 else:
@@ -676,10 +808,13 @@ class VoiceCloneManager:
         text: str,
         lang: str = "tr",
         pitch: int = 0,
-        formant: float = 1.0
+        formant: float = 1.0,
+        emotion: Optional[str] = None,
+        instruct: Optional[str] = None,
+        tts_engine: Optional[str] = None,
     ) -> Optional[str]:
         """Klonlanan sesle özel bir test cümlesi sentezleyip dosya yolunu döner.
-        Çocuk, genç, yaşlı ve kadın tonları için pitch ve formant parametrelerini destekler.
+        Çocuk, genç, yaşlı ve kadın tonları için pitch/formant; VoxCPM2 için emotion/instruct destekler.
         """
         out_dir = CLONES_DIR / clone_id
         timestamp = int(time.time())
@@ -690,7 +825,10 @@ class VoiceCloneManager:
             lang=lang,
             pitch=pitch,
             formant=formant,
-            clone_id=clone_id
+            clone_id=clone_id,
+            emotion=emotion,
+            instruct=instruct,
+            tts_engine=tts_engine,
         )
         return str(test_out) if ok else None
 
@@ -954,6 +1092,189 @@ class VoiceCloneManager:
                         tmp_f.unlink(missing_ok=True)
                     except Exception:
                         pass
+
+    def tag_clone_metadata(self, clone_id: str, **fields: Any) -> Optional[Dict[str, Any]]:
+        """Update and persist custom metadata fields (tags, gender, note, role_hint) on an existing clone."""
+        reg = self._read_registry()
+        target = next((c for c in reg.get("clones", []) if c.get("id") == clone_id), None)
+        if not target:
+            return None
+        for k, v in fields.items():
+            if v is not None:
+                target[k] = v
+        meta_path = CLONES_DIR / clone_id / "meta.json"
+        if meta_path.parent.exists():
+            meta_obj = {}
+            if meta_path.exists():
+                try:
+                    meta_obj = json.loads(meta_path.read_text(encoding="utf-8"))
+                except Exception:
+                    meta_obj = {}
+            meta_obj.update(target)
+            meta_path.write_text(json.dumps(meta_obj, ensure_ascii=False, indent=2), encoding="utf-8")
+        self._write_registry(reg)
+        return target
+
+    def create_hybrid_clone(
+        self,
+        clone_id: str,
+        name: str,
+        sources: List[tuple],
+        *,
+        gender: str = "male",
+        tags: Optional[List[str]] = None,
+        preview_text: Optional[str] = None,
+        description: str = "",
+        overwrite: bool = False,
+        generator: Any = None,
+    ) -> Dict[str, Any]:
+        """Create and register a persistent local hybrid voice clone from approved source clones.
+
+        Blends both T3 speaker embeddings ([1, 256]) and S3Gen vocoder embeddings ([1, 192]) via
+        SLERP / L2-normalized barycentric interpolation while preserving the primary Turkish anchor's
+        acoustic prompt tokens so pronunciation remains crystal clear.
+        """
+        forbidden = BANNED_CLONE_IDS | BLOCKED_COPYRIGHT_CLONE_IDS
+        if clone_id in forbidden:
+            raise ValueError(f"Yasaklı klon kimliği kullanılamaz: {clone_id}")
+        if not sources or len(sources) < 2:
+            raise ValueError("Melez ses oluşturmak için en az 2 onaylı kaynak klon gereklidir.")
+
+        clean_sources: List[tuple[str, float]] = []
+        for src_id, w in sources:
+            sid = str(src_id).strip()
+            if sid in forbidden:
+                raise ValueError(f"Yasaklı klon kaynak olarak kullanılamaz: {sid}")
+            fw = float(w)
+            if fw <= 0.0:
+                raise ValueError(f"Geçersiz ağırlık ({sid}: {w})")
+            clean_sources.append((sid, fw))
+
+        total_w = sum(w for _, w in clean_sources)
+        norm_sources = [(sid, round(w / total_w, 4)) for sid, w in clean_sources]
+
+        out_dir = CLONES_DIR / clone_id
+        pt_path = out_dir / "voice.pt"
+        wav_path = out_dir / "voice.wav"
+        preview_path = out_dir / "preview.wav"
+        meta_path = out_dir / "meta.json"
+
+        reg = self._read_registry()
+        existing = next((c for c in reg.get("clones", []) if c.get("id") == clone_id), None)
+        if existing and not overwrite and pt_path.exists() and wav_path.exists() and preview_path.exists():
+            return existing
+
+        # Load source voice.pt conditionals
+        loaded_conds = []
+        for sid, fw in norm_sources:
+            src_pt = CLONES_DIR / sid / "voice.pt"
+            if not src_pt.exists():
+                raise FileNotFoundError(f"Kaynak voice.pt bulunamadı: {src_pt}")
+            payload = torch.load(str(src_pt), map_location="cpu", weights_only=True)
+            if not isinstance(payload, dict) or "t3" not in payload or "gen" not in payload:
+                raise ValueError(f"Beklenmeyen voice.pt yapısı: {src_pt}")
+            loaded_conds.append((sid, fw, payload))
+
+        # Anchor acoustic prompt tokens on the strongest source to protect Turkish phonetics
+        _, _, anchor = max(loaded_conds, key=lambda item: item[1])
+        weights = [fw for _, fw, _ in loaded_conds]
+
+        blended_t3_emb = blend_speaker_embeddings(
+            [p["t3"]["speaker_emb"] for _, _, p in loaded_conds],
+            weights,
+        )
+        blended_gen_emb = blend_speaker_embeddings(
+            [p["gen"]["embedding"] for _, _, p in loaded_conds],
+            weights,
+        )
+
+        t3_dict = {
+            k: (v.detach().cpu().clone() if torch.is_tensor(v) else v)
+            for k, v in anchor["t3"].items()
+        }
+        t3_dict["speaker_emb"] = blended_t3_emb
+
+        gen_dict = {
+            k: (v.detach().cpu().clone() if torch.is_tensor(v) else v)
+            for k, v in anchor["gen"].items()
+        }
+        gen_dict["embedding"] = blended_gen_emb
+
+        blended_pt = {
+            "t3": t3_dict,
+            "gen": gen_dict,
+        }
+
+        out_dir.mkdir(parents=True, exist_ok=True)
+        torch.save(blended_pt, str(pt_path))
+
+        ref_text = preview_text or (
+            "İstanbul gecesinde her saniye yeni bir hesap açılır. "
+            "Zamanı geri alanlar asla iz bırakmadıklarını sanır."
+        )
+        if generator is None:
+            from chatterbox_generator import ChatterboxAudioGenerator
+            generator = ChatterboxAudioGenerator()
+
+        t0 = time.perf_counter()
+        ok_ref, dur_ref = generator.generate(
+            text=ref_text,
+            lang="tr",
+            output_path=str(wav_path),
+            audio_prompt_path=str(pt_path),
+            style="storytelling",
+            require_audio_prompt=True,
+        )
+        if not ok_ref or not wav_path.exists():
+            raise RuntimeError(f"Melez referans voice.wav üretilemedi: {clone_id}")
+
+        ok_prev, _ = generator.generate(
+            text="Merhaba, ben yeni nesil melez Türkçe ses klonuyum. Her sahnede net ve doğal konuşurum.",
+            lang="tr",
+            output_path=str(preview_path),
+            audio_prompt_path=str(pt_path),
+            style="storytelling",
+            require_audio_prompt=True,
+        )
+        if not ok_prev or not preview_path.exists():
+            shutil.copy2(str(wav_path), str(preview_path))
+
+        info = sf.info(str(wav_path))
+        dur_sec = round(float(info.duration or dur_ref or 0.0), 2)
+        elapsed = round(time.perf_counter() - t0, 2)
+
+        desc_str = description or (
+            "Onaylı yerel Türkçe klonlardan SLERP ile harmanlanan kalıcı melez ses profili: "
+            + ", ".join(f"{sid} ({int(round(fw * 100))}%)" for sid, fw in norm_sources)
+        )
+        entry: Dict[str, Any] = {
+            "id": clone_id,
+            "name": name,
+            "description": desc_str,
+            "gender": gender,
+            "is_hybrid": True,
+            "hybrid_sources": [{"id": sid, "weight": fw} for sid, fw in norm_sources],
+            "tags": list(tags or [gender, "tr_clean", "hybrid"]),
+            "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "audio_duration_sec": dur_sec,
+            "duration_sec": dur_sec,
+            "processing_time_sec": elapsed,
+            "voice_pt_path": str(pt_path),
+            "voice_wav_path": str(wav_path),
+            "preview_audio_path": str(preview_path),
+            "preview_wav_path": str(preview_path),
+            "device": self.get_device(),
+        }
+        meta_path.write_text(json.dumps(entry, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        reg = self._read_registry()
+        clones = [c for c in reg.get("clones", []) if c.get("id") != clone_id]
+        clones.append(entry)
+        reg["clones"] = clones
+        self._write_registry(reg)
+        logger.info(f"[VoiceCloneManager] ✅ Melez klon oluşturuldu: {clone_id} ({name}, {dur_sec}s)")
+        return entry
+
 
 
 

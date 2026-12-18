@@ -113,6 +113,46 @@ chrome.runtime.onStartup.addListener(() => {
 
 // Popup veya Content Script'ten gelen mesajları dinle
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg.type === "GET_LATEST_ZIP_DOWNLOAD") {
+    chrome.downloads.search({ orderBy: ["-startTime"], limit: 15 }, (items) => {
+      const zipItem = (items || []).find(
+        (it) => it && it.state === "complete" && String(it.filename || "").toLowerCase().endsWith(".zip")
+      );
+      sendResponse({
+        ok: true,
+        item: zipItem ? { filename: zipItem.filename, url: zipItem.url, endTime: zipItem.endTime || "" } : null
+      });
+    });
+    return true;
+  }
+
+  if (msg.type === "UPLOAD_ZIP_BASE64") {
+    (async () => {
+      try {
+        const b64 = String(msg.base64 || "").split(",").pop() || "";
+        const binStr = atob(b64);
+        const bytes = new Uint8Array(binStr.length);
+        for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+        const fd = new FormData();
+        fd.append("file", new Blob([bytes], { type: "application/zip" }), msg.filename || "gemini_project.zip");
+        if (msg.channelId) fd.append("channel_id", String(msg.channelId));
+        if (msg.seriesSlug) fd.append("series_slug", String(msg.seriesSlug));
+        const res = await fetch(msg.url, { method: "POST", body: fd });
+        const text = await res.text();
+        let data = null;
+        try { data = JSON.parse(text); } catch (_) { data = text; }
+        if (!res.ok) {
+          sendResponse({ ok: false, error: data?.detail || `HTTP ${res.status}: ${text.slice(0, 200)}` });
+          return;
+        }
+        sendResponse({ ok: true, data });
+      } catch (err) {
+        sendResponse({ ok: false, error: err.message });
+      }
+    })();
+    return true;
+  }
+
   if (msg.type === "FETCH_API") {
     let fetchOptions = {};
     try {
@@ -416,6 +456,28 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 
     // İlk denemeden önce kısa bir gecikme (DOM hazır olsun)
     setTimeout(() => sendStartUpload(0), 1500);
+  });
+});
+
+chrome.downloads.onChanged.addListener((delta) => {
+  if (!delta || !delta.state || delta.state.current !== "complete") return;
+  chrome.downloads.search({ id: delta.id }, (items) => {
+    const item = items && items[0];
+    if (!item || !String(item.filename || "").toLowerCase().endsWith(".zip")) return;
+    const payload = {
+      id: item.id,
+      filename: item.filename,
+      url: item.url || "",
+      completedAt: Date.now()
+    };
+    chrome.storage.local.set({ lastGeminiZipDownload: payload });
+    chrome.tabs.query({ url: "https://gemini.google.com/*" }, (tabs) => {
+      for (const t of tabs || []) {
+        chrome.tabs.sendMessage(t.id, { type: "GEMINI_ZIP_DOWNLOADED", ...payload }, () => {
+          void chrome.runtime.lastError;
+        });
+      }
+    });
   });
 });
 

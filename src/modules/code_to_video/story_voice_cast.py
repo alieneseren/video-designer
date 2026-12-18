@@ -824,24 +824,21 @@ def synthesize_multi_voice_track(
             paced_turn = td_path / f"turn_{idx:03d}_paced.wav"
             norm_turn = td_path / f"turn_{idx:03d}_norm.wav"
 
-            ok = vcm.synthesize_speech(
-                text=text_piece,
-                output_path=str(raw_turn),
-                lang=lang or "tr",
-                clone_id=clone_id,
-                style="storytelling",
-                role=role,
-            )
+            synth_kwargs = {
+                "text": text_piece,
+                "output_path": str(raw_turn),
+                "lang": lang or "tr",
+                "clone_id": clone_id,
+                "style": "storytelling",
+                "role": role,
+            }
+            if turn.get("emotion"):
+                synth_kwargs["emotion"] = turn.get("emotion")
+            ok = vcm.synthesize_speech(**synth_kwargs)
             if not ok or not raw_turn.exists() or raw_turn.stat().st_size < 500:
                 if clone_id != fallback_clone:
-                    ok = vcm.synthesize_speech(
-                        text=text_piece,
-                        output_path=str(raw_turn),
-                        lang=lang or "tr",
-                        clone_id=fallback_clone,
-                        style="storytelling",
-                        role=role,
-                    )
+                    synth_kwargs["clone_id"] = fallback_clone
+                    ok = vcm.synthesize_speech(**synth_kwargs)
             if not ok or not raw_turn.exists() or raw_turn.stat().st_size < 500:
                 raise RuntimeError(f"Yerel klon seslendirme başarısız (rol={role}, clone={clone_id})")
 

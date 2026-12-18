@@ -218,7 +218,8 @@ def upload_channel_avatar(channel_id: str, payload: AvatarUploadSchema):
 @router.post("/api/channels")
 def add_channel(channel: ChannelSchema):
     try:
-        return ChannelManager().add_channel(
+        mgr = ChannelManager()
+        created = mgr.add_channel(
             channel_id=channel.channel_id,
             name=channel.name,
             language=channel.language,
@@ -236,6 +237,8 @@ def add_channel(channel: ChannelSchema):
             youtube_handle=channel.youtube_handle,
             youtube_url=channel.youtube_url,
         )
+        out_dir = mgr.ensure_channel_output_dirs(channel.channel_id)
+        return {**created, "output_dir": str(out_dir)}
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 

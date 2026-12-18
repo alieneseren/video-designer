@@ -489,7 +489,7 @@ export default function AutomationPage({ channels = [], groups = [], onNavigateS
               }}
             />
             <span style={{ fontSize: 16, fontWeight: 700, color: "#f8fafc" }}>
-              {queueStatus.connected ? "132.226.187.103" : "Bağlantı Yok"}
+              {queueStatus.connected ? "Bağlı (VPS)" : "Bağlantı Yok"}
             </span>
           </div>
           <div style={{ fontSize: 12, color: "#94a3b8", marginTop: 4 }}>

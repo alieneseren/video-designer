@@ -175,6 +175,7 @@ def extract_video_narration_and_context(video_folder: Path, channel_id: str = ""
         ("reddit_stories" if "reddit" in str(ch_id).lower() else 
          "whatsapp_stories" if ("yazan" in str(ch_id).lower() or "wa" in str(ch_id).lower()) else 
          "basketball_analysis" if any(b in str(ch_id).lower() for b in ["basket", "nba"]) else
+         "what_if" if any(w in str(ch_id).lower() for w in ["whatif", "what_if", "olsaydi"]) else
          "general")
     )
     language = (
@@ -239,6 +240,7 @@ def extract_video_narration_and_context(video_folder: Path, channel_id: str = ""
     return {
         "folder": folder,
         "channel_id": ch_id,
+        "channel_config": channel_info,
         "category": category,
         "language": language,
         "title": raw_title,
@@ -652,7 +654,19 @@ def generate_ai_metadata(context: Dict[str, Any]) -> Dict[str, Any]:
             "nba debate", "greatest nba moments"
         ]
     else:
-        loc_desc, loc_tags = get_localized_metadata(clean_title, language=language, category=category, hook_summary=content_text[:180])
+        ch_cfg = context.get("channel_config")
+        if not ch_cfg and context.get("channel_id"):
+            try:
+                ch_cfg = ChannelManager().get_channel(context.get("channel_id"))
+            except Exception:
+                ch_cfg = None
+        loc_desc, loc_tags = get_localized_metadata(
+            clean_title,
+            language=language,
+            category=category,
+            hook_summary=content_text[:180],
+            channel_config=ch_cfg,
+        )
         default_title = clean_title
         default_desc = loc_desc
         default_tags = loc_tags

@@ -217,6 +217,7 @@ class EggheadStoryEngine:
                 music_style=music_style,
                 ambience_source_path=ambience_path,
                 words=words_data.get("words") or [],
+                leitmotif_cues=storyboard.get("leitmotif_cues") or [],
             )
 
             _prog("🎬 Three.js 3D & Storybook karakterler render ediliyor...", 46)

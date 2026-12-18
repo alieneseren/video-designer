@@ -395,7 +395,7 @@ class TestTier4RealWorldScenarios(E2ETestCase):
     # ------------------------------------------------------------------------
     def test_scenario_9_remote_vps_deployment_and_live_execution(self):
         """Scenario 9: Full remote VPS deployment lifecycle: rsync sync -> yt-dlp upgrade -> smoke tests."""
-        vps_host = "132.226.187.103"
+        vps_host = "203.0.113.10"
         vps_user = "ubuntu"
         target_dir = "/home/ubuntu/yt-remote-worker/"
 

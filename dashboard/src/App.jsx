@@ -48,7 +48,8 @@ import {
   CalendarDays,
   Camera,
   CheckSquare,
-  BookOpen
+  BookOpen,
+  Brain
 } from "lucide-react";
 import CasperCompanion from "./components/CasperCompanion";
 import CasperTerminalModal from "./components/CasperTerminalModal";
@@ -60,6 +61,9 @@ import KontrolVideosPage from "./components/KontrolVideosPage";
 import StreamPulseClipperStudio from "./components/StreamPulseClipperStudio";
 import StorySeriesStudioPage from "./components/StorySeriesStudioPage";
 import StickmanFolderStudio from "./components/StickmanFolderStudio";
+import YoutubeDownloader from "./components/YoutubeDownloader";
+import SimulationFilmStudioPage from "./components/SimulationFilmStudioPage";
+import ChannelPulsePage from "./components/ChannelPulsePage";
 // import VideoEditorPage from "./components/VideoEditorPage"; // Shelved
 
 /* ══════════════════════════════════════════════════════════════════
@@ -96,9 +100,10 @@ const LANGUAGES = [
   { code: "vi", name: "Tiếng Việt", flag: "🇻🇳" },
 ];
 
-const TOPICS = ["gaming", "basketball_analysis", "aviation", "crayon_combat", "tech_finance_essay", "reddit_stories", "whatsapp_stories", "music", "space", "story", "travel", "planets", "astronomy", "cosmos", "science"];
+const TOPICS = ["what_if", "gaming", "basketball_analysis", "aviation", "crayon_combat", "tech_finance_essay", "reddit_stories", "whatsapp_stories", "music", "space", "story", "travel", "planets", "astronomy", "cosmos", "science"];
 
 const CATEGORY_LABELS = {
+  what_if: "🌀 Ya Şöyle Olsaydı? (What If — Alternatif Tarih & Bilim)",
   gaming: "🎮 Oyun & Canlı Yayın (6GTAmes)",
   basketball_analysis: "🏀 Basketbol Analizi (The Basketball Show & NBA)",
   aviation: "✈️ Havacılık (Black Box & ATC)",
@@ -118,10 +123,13 @@ const CATEGORY_LABELS = {
 
 const NAV = [
   { id: "dashboard", icon: LayoutDashboard,  label: "Dashboard" },
+  { id: "channel_pulse", icon: Activity,     label: "Kanal Nabzı" },
   { id: "automation", icon: Zap,             label: "Otomasyon" },
   { id: "materials", icon: Layers,           label: "Üretim Materyalleri" },
   { id: "story_studio", icon: BookOpen,      label: "Hikaye & Masal Atölyesi" },
   { id: "stickman_folder", icon: Film,       label: "Klasörden Stickman Video" },
+  { id: "youtube_download", icon: Download, label: "YouTube'dan İndir" },
+  { id: "sim_film_studio", icon: Brain,      label: "Dijital İkiz Film" },
   { id: "kontrol_videos", icon: CheckSquare, label: "Kontroldeki Videolar" },
   { id: "routines",  icon: Clock,            label: "Rutinler" },
   { id: "server_render", icon: Server,       label: "Sunucu Render" },
@@ -1199,6 +1207,7 @@ function GroupForm({ initial, channels, onSave, onClose }) {
           <option value="aviation">Havacılık Olayları (aviation)</option>
           <option value="crayon_combat">Askeri Araçlar & Çöp Adam Hicvi (crayon_combat)</option>
           <option value="tech_finance_essay">Teknoloji & Finans Belgeseli (tech_finance_essay)</option>
+          <option value="what_if">Ya Şöyle Olsaydı? — Alternatif Tarih & Bilim (what_if)</option>
           <option value="travel">Seyahat ve Keşif (travel)</option>
           <option value="story">Masal & Hikaye (story)</option>
         </select>
@@ -1651,7 +1660,7 @@ function SettingsPage() {
                 setSettings(data);
                 setForm((f) => ({
                   ...f,
-                  tts_engine: data.tts_engine || "chatterbox",
+                  tts_engine: data.tts_engine || "voxcpm2",
                   chatterbox_voice: data.chatterbox_voice || "",
                   active_voice_clone_id: data.active_voice_clone_id || newVoiceId,
                 }));
@@ -1666,24 +1675,27 @@ function SettingsPage() {
             <label className="form-label">Seslendirme (TTS) Sistemi</label>
             <select className="form-input" value={form.tts_engine}
               onChange={e => setForm(f => ({ ...f, tts_engine: e.target.value }))}>
-              <option value="chatterbox">Chatterbox / Yerel Klonlanmış Ses (Önerilen - Sıfır Maliyet)</option>
+              <option value="voxcpm2">VoxCPM2 8-bit MLX / Duygulu Yerel Klonlama (Önerilen — 48 kHz, Apache-2.0, Ticari Serbest)</option>
+              <option value="chatterbox">Chatterbox / Yerel Klonlanmış Ses (Yedek Motor - Sıfır Maliyet)</option>
               <option value="edge-tts">Edge TTS (Bulut / Ücretsiz)</option>
             </select>
             <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
-              {form.tts_engine === "chatterbox"
+              {form.tts_engine === "voxcpm2"
+                ? "Apple Silicon MLX ile 48 kHz stüdyo kalitesinde, tüm klon seslerde [fısıltı], [öfke], [korku], [mutlu] gibi duygu kontrolüyle yerel üretim yapar (Apache-2.0 ticari izinli; MLX yoksa otomatik Chatterbox'a düşer)."
+                : form.tts_engine === "chatterbox"
                 ? "Apple Silicon MPS ile yerelde yüksek gerçekçilikte ses üretilir. Yukarıda seçtiğiniz klon ses tüm video üretimlerinde konuşur."
                 : "Microsoft Edge bulut sesleri kullanılır."}
             </div>
           </div>
 
-          {form.tts_engine === "chatterbox" && (
+          {(form.tts_engine === "voxcpm2" || form.tts_engine === "chatterbox") && (
             <div className="form-group" style={{ marginTop: 14 }}>
               <label className="form-label">Aktif Klon Dosya Yolu</label>
               <input className="form-input" placeholder="Yukarıdaki stüdyodan bir ses seçtiğinizde otomatik doldurulur"
                 value={form.chatterbox_voice || ""}
                 onChange={e => setForm(f => ({ ...f, chatterbox_voice: e.target.value }))} />
               <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
-                Sistem yukarıdaki ses klonlama stüdyosunda seçtiğiniz <code>.pt</code> / <code>.wav</code> profilini kullanır.
+                Sistem yukarıdaki ses klonlama stüdyosunda seçtiğiniz <code>.wav</code> / <code>.pt</code> profilini kullanır.
               </div>
             </div>
           )}
@@ -4879,16 +4891,22 @@ function InstagramSchedulePage({ channels, selectedChannelId }) {
 
 function ShortsCreatorPage({ selectedChannelId, channels, onStartShorts }) {
   const [activeChannelId, setActiveChannelId] = useState(selectedChannelId || (channels[0]?.channel_id || ""));
+  const [sourceMode, setSourceMode] = useState("channel"); // "channel" | "upload"
   const [videos, setVideos] = useState([]);
   const [selectedVideo, setSelectedVideo] = useState("");
+  const [uploadFile, setUploadFile] = useState(null);
+  const [uploadLang, setUploadLang] = useState("auto");
+  const [dragOver, setDragOver] = useState(false);
   const [count, setCount] = useState(4);
+  const [forceRegenerate, setForceRegenerate] = useState(true);
   const [loadingVideos, setLoadingVideos] = useState(false);
   const [generating, setGenerating] = useState(false);
-  
+
   // Arka plan görevi izleme
   const [execId, setExecId] = useState(null);
   const [execStatus, setExecStatus] = useState(null);
   const [execMessage, setExecMessage] = useState("");
+  const [execClips, setExecClips] = useState([]);
 
   // Kanal değiştiğinde videoları yeniden yükle
   const fetchLongVideos = useCallback(async (chanId) => {
@@ -4928,7 +4946,10 @@ function ShortsCreatorPage({ selectedChannelId, channels, onStartShorts }) {
           const statusData = await r.json();
           setExecStatus(statusData.status);
           setExecMessage(statusData.message || "");
-          
+          if (Array.isArray(statusData.clips)) {
+            setExecClips(statusData.clips);
+          }
+
           if (statusData.status === "success" || statusData.status === "failed") {
             clearInterval(intervalId);
             setGenerating(false);
@@ -4942,26 +4963,56 @@ function ShortsCreatorPage({ selectedChannelId, channels, onStartShorts }) {
     return () => clearInterval(intervalId);
   }, [execId]);
 
+  const fmtTime = (sec) => {
+    const s = Math.max(0, Math.round(Number(sec) || 0));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+  };
+
+  const canLaunch = Boolean(
+    activeChannelId && !generating && (sourceMode === "channel" ? selectedVideo : uploadFile)
+  );
+
   const handleCreateShorts = async () => {
-    if (!activeChannelId || !selectedVideo) return;
-    
+    if (!canLaunch) return;
+
     setGenerating(true);
     setExecStatus("pending");
-    setExecMessage("Sıraya alınıyor...");
+    setExecClips([]);
+    setExecMessage(sourceMode === "upload" ? "Video sunucuya yükleniyor ve anlamsal analiz başlatılıyor..." : "Sıraya alınıyor...");
     setExecId(null);
 
     try {
-      const res = await fetch(`/api/channels/${activeChannelId}/create-shorts-from-folder`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ folder: selectedVideo, count: count })
-      });
+      let res;
+      if (sourceMode === "upload") {
+        const fd = new FormData();
+        fd.append("file", uploadFile);
+        fd.append("count", String(count));
+        fd.append("language", uploadLang);
+        fd.append("force_regenerate", String(forceRegenerate));
+        res = await fetch(`/api/channels/${activeChannelId}/create-shorts-from-upload`, {
+          method: "POST",
+          body: fd,
+        });
+      } else {
+        res = await fetch(`/api/channels/${activeChannelId}/create-shorts-from-folder`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            folder: selectedVideo,
+            count: count,
+            force_regenerate: forceRegenerate,
+          }),
+        });
+      }
+
       if (res.ok) {
         const data = await res.json();
         if (data.success) {
           setExecId(data.exec_id);
           setExecStatus("pending");
-          setExecMessage("İşlem sıraya alındı, arka planda başlatılıyor...");
+          setExecMessage(data.message || "İşlem sıraya alındı, anlamsal analiz başlatılıyor...");
           if (onStartShorts) {
             onStartShorts(activeChannelId, data.exec_id);
           }
@@ -4981,18 +5032,28 @@ function ShortsCreatorPage({ selectedChannelId, channels, onStartShorts }) {
     }
   };
 
+  const onDropFile = (e) => {
+    e.preventDefault();
+    setDragOver(false);
+    if (generating) return;
+    const f = e.dataTransfer?.files?.[0];
+    if (f) setUploadFile(f);
+  };
+
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 24, maxWidth: 800 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 24, maxWidth: 880 }}>
       <div>
-        <h2 style={{ fontSize: 20, fontWeight: 700, color: "var(--text-primary)", margin: 0 }}>Uzun Videodan Shorts Türet</h2>
+        <h2 style={{ fontSize: 20, fontWeight: 700, color: "var(--text-primary)", margin: 0 }}>
+          Anlamsal Uzun Videodan Shorts Türet
+        </h2>
         <p style={{ fontSize: 13, color: "var(--text-muted)", marginTop: 5 }}>
-          Yuklenecek klasöründe yer alan üretilmiş uzun videolardan yapay zeka ile 3 veya 4 adet Shorts videosu kırpıp oluşturun.
+          Konuşma zaman damgaları, sessizlik sınırları ve yapay zeka hikaye analizi ile videoyu cümle ortasından kesmeden tam anlamlı, kanca-odaklı dikey Shorts kesitlerine ayırın.
         </p>
       </div>
 
       <div className="card" style={{ padding: 24, display: "flex", flexDirection: "column", gap: 20 }}>
         {/* Kanal Seçimi */}
-        <div style={{ display: "flex", flexDirection: "column", gap: 6, maxWidth: 400 }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 6, maxWidth: 420 }}>
           <label style={{ fontSize: 12.5, fontWeight: 600, color: "var(--text-muted)" }}>1. Hedef Kanalı Seçin</label>
           <select
             value={activeChannelId}
@@ -5010,42 +5071,140 @@ function ShortsCreatorPage({ selectedChannelId, channels, onStartShorts }) {
           </select>
         </div>
 
-        {/* Video Seçimi */}
-        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-          <label style={{ fontSize: 12.5, fontWeight: 600, color: "var(--text-muted)" }}>2. Kaynak Uzun Video</label>
-          {loadingVideos ? (
-            <div style={{ color: "var(--text-muted)", fontSize: 13, padding: "8px 0" }}>🔄 Videolar yükleniyor...</div>
-          ) : videos.length === 0 ? (
-            <div style={{
-              color: "#ef4444", fontSize: 13, padding: "12px 14px",
-              background: "rgba(239, 68, 68, 0.06)", borderRadius: 8,
-              border: "1px solid rgba(239, 68, 68, 0.15)", marginTop: 4
-            }}>
-              ⚠️ Bu kanalın "yuklenecek" klasöründe üretilmiş uzun video bulunamadı. Lütfen önce uzun video üretin.
-            </div>
-          ) : (
-            <select
-              value={selectedVideo}
-              onChange={e => setSelectedVideo(e.target.value)}
-              className="form-input"
-              style={{ background: "var(--bg-secondary)", border: "1px solid var(--border-subtle)", cursor: "pointer" }}
+        {/* Kaynak Seçim Modu */}
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <label style={{ fontSize: 12.5, fontWeight: 600, color: "var(--text-muted)" }}>2. Kaynak Uzun Video Yöntemi</label>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button
+              type="button"
               disabled={generating}
+              onClick={() => setSourceMode("channel")}
+              style={{
+                padding: "9px 16px",
+                borderRadius: 8,
+                fontSize: 12.5,
+                fontWeight: 600,
+                cursor: generating ? "not-allowed" : "pointer",
+                border: sourceMode === "channel" ? "2px solid var(--accent-primary)" : "1px solid var(--border-subtle)",
+                background: sourceMode === "channel" ? "rgba(124, 110, 242, 0.14)" : "var(--bg-secondary)",
+                color: sourceMode === "channel" ? "var(--accent-primary)" : "var(--text-primary)",
+              }}
             >
-              <option value="">Uzun Video Seçin...</option>
-              {videos.map(v => {
-                const folderName = v.folder.split('/').pop();
-                return (
-                  <option key={v.folder} value={v.folder}>
-                    {folderName} {v.title ? `(${v.title})` : ""}
-                  </option>
-                );
-              })}
-            </select>
+              📁 Kanaldaki Uzun Videodan Seç
+            </button>
+            <button
+              type="button"
+              disabled={generating}
+              onClick={() => setSourceMode("upload")}
+              style={{
+                padding: "9px 16px",
+                borderRadius: 8,
+                fontSize: 12.5,
+                fontWeight: 600,
+                cursor: generating ? "not-allowed" : "pointer",
+                border: sourceMode === "upload" ? "2px solid var(--accent-primary)" : "1px solid var(--border-subtle)",
+                background: sourceMode === "upload" ? "rgba(124, 110, 242, 0.14)" : "var(--bg-secondary)",
+                color: sourceMode === "upload" ? "var(--accent-primary)" : "var(--text-primary)",
+              }}
+            >
+              ⬆️ Dışarıdan Uzun Video Yükle (MP4 / MOV)
+            </button>
+          </div>
+
+          {sourceMode === "channel" ? (
+            loadingVideos ? (
+              <div style={{ color: "var(--text-muted)", fontSize: 13, padding: "8px 0" }}>🔄 Videolar yükleniyor...</div>
+            ) : videos.length === 0 ? (
+              <div style={{
+                color: "#f59e0b", fontSize: 13, padding: "12px 14px",
+                background: "rgba(245, 158, 11, 0.07)", borderRadius: 8,
+                border: "1px solid rgba(245, 158, 11, 0.2)", marginTop: 4
+              }}>
+                ⚠️ Bu kanalın "yuklenecek" klasöründe üretilmiş uzun video yok. Dilerseniz üstten "Dışarıdan Uzun Video Yükle" sekmesini kullanabilirsiniz.
+              </div>
+            ) : (
+              <select
+                value={selectedVideo}
+                onChange={e => setSelectedVideo(e.target.value)}
+                className="form-input"
+                style={{ background: "var(--bg-secondary)", border: "1px solid var(--border-subtle)", cursor: "pointer", marginTop: 4 }}
+                disabled={generating}
+              >
+                <option value="">Uzun Video Seçin...</option>
+                {videos.map(v => {
+                  const folderName = v.folder.split("/").pop();
+                  return (
+                    <option key={v.folder} value={v.folder}>
+                      {folderName} {v.title ? `(${v.title})` : ""}
+                    </option>
+                  );
+                })}
+              </select>
+            )
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: 4 }}>
+              <label
+                onDragOver={e => { e.preventDefault(); setDragOver(true); }}
+                onDragLeave={() => setDragOver(false)}
+                onDrop={onDropFile}
+                style={{
+                  border: `2px dashed ${dragOver ? "var(--accent-primary)" : "var(--border-subtle)"}`,
+                  borderRadius: 12,
+                  padding: "22px 18px",
+                  textAlign: "center",
+                  cursor: generating ? "not-allowed" : "pointer",
+                  background: dragOver ? "rgba(124, 110, 242, 0.08)" : "var(--bg-secondary)",
+                  transition: "all 0.15s ease",
+                }}
+              >
+                <input
+                  type="file"
+                  accept=".mp4,.mov,.mkv,.webm,.m4v,video/*"
+                  disabled={generating}
+                  onChange={e => setUploadFile(e.target.files?.[0] || null)}
+                  style={{ display: "none" }}
+                />
+                {uploadFile ? (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                    <span style={{ fontSize: 13.5, fontWeight: 700, color: "var(--text-primary)" }}>
+                      🎬 {uploadFile.name}
+                    </span>
+                    <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                      {(uploadFile.size / (1024 * 1024)).toFixed(1)} MB • Değiştirmek için tıklayın veya yeni dosya bırakın
+                    </span>
+                  </div>
+                ) : (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                    <span style={{ fontSize: 13.5, fontWeight: 600, color: "var(--text-primary)" }}>
+                      Uzun videoyu buraya sürükleyip bırakın veya dosya seçin
+                    </span>
+                    <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                      MP4, MOV, MKV, WEBM desteklenir — ses deşifre edilip anlamlı cümle aralıklarından Shorts üretilir
+                    </span>
+                  </div>
+                )}
+              </label>
+
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <span style={{ fontSize: 12, color: "var(--text-muted)", fontWeight: 600 }}>Konuşma Dili:</span>
+                <select
+                  value={uploadLang}
+                  onChange={e => setUploadLang(e.target.value)}
+                  disabled={generating}
+                  className="form-input"
+                  style={{ width: 180, background: "var(--bg-secondary)", fontSize: 12.5, padding: "6px 10px" }}
+                >
+                  <option value="auto">Otomatik Algıla</option>
+                  <option value="tr">Türkçe</option>
+                  <option value="en">İngilizce</option>
+                </select>
+              </div>
+            </div>
           )}
         </div>
 
         {/* Shorts Adedi Seçimi */}
-        {selectedVideo && (
+        {(selectedVideo || (sourceMode === "upload" && uploadFile)) && (
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
               <label style={{ fontSize: 12.5, fontWeight: 600, color: "var(--text-muted)" }}>
@@ -5059,11 +5218,10 @@ function ShortsCreatorPage({ selectedChannelId, channels, onStartShorts }) {
                 padding: "3px 10px",
                 borderRadius: 12
               }}>
-                🎯 {count} Adet Shorts Türetilecek
+                🎯 {count} Adet Anlamlı Shorts Türetilecek
               </span>
             </div>
 
-            {/* Hızlı Seçim Butonları */}
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
               {[1, 2, 3, 4, 5, 6, 8, 10].map(val => (
                 <button
@@ -5087,14 +5245,13 @@ function ShortsCreatorPage({ selectedChannelId, channels, onStartShorts }) {
               ))}
             </div>
 
-            {/* Özel Adet Girişi */}
             <div style={{
               display: "flex", alignItems: "center", gap: 12, marginTop: 4,
               padding: "10px 14px", background: "var(--bg-secondary)", borderRadius: 8,
-              border: "1px solid var(--border-subtle)"
+              border: "1px solid var(--border-subtle)", flexWrap: "wrap"
             }}>
               <span style={{ fontSize: 12.5, color: "var(--text-secondary)", fontWeight: 500 }}>
-                Veya istediğiniz adedi doğrudan yazın:
+                Özel Adet:
               </span>
               <input
                 type="number"
@@ -5104,28 +5261,33 @@ function ShortsCreatorPage({ selectedChannelId, channels, onStartShorts }) {
                 disabled={generating}
                 onChange={e => setCount(Math.max(1, Math.min(20, parseInt(e.target.value) || 1)))}
                 className="form-input"
-                style={{ width: 80, textAlign: "center", padding: "6px 8px", fontWeight: 700, fontSize: 14 }}
+                style={{ width: 76, textAlign: "center", padding: "6px 8px", fontWeight: 700, fontSize: 14 }}
               />
-              <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
-                (Seçilen uzun müzik/anlatım klibinden {count} farklı 30-50 saniyelik 9:16 dikey Shorts oluşturulur)
-              </span>
+              <label style={{ display: "flex", alignItems: "center", gap: 8, marginLeft: "auto", cursor: "pointer", fontSize: 12.5, color: "var(--text-secondary)" }}>
+                <input
+                  type="checkbox"
+                  checked={forceRegenerate}
+                  disabled={generating}
+                  onChange={e => setForceRegenerate(e.target.checked)}
+                />
+                Mevcut Shorts'ların üzerine yeniden üret
+              </label>
             </div>
           </div>
         )}
 
-        {/* Aksiyon Butonu */}
-        {selectedVideo && (
-          <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 16 }}>
+        {/* Aksiyon Butonu & Canlı Sonuçlar */}
+        {(selectedVideo || (sourceMode === "upload" && uploadFile)) && (
+          <div style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 16 }}>
             <button
               className="btn btn-primary"
               style={{ alignSelf: "flex-start", padding: "12px 24px", fontSize: 13.5, fontWeight: 600, cursor: "pointer" }}
               onClick={handleCreateShorts}
-              disabled={!activeChannelId || !selectedVideo || generating}
+              disabled={!canLaunch}
             >
-              {generating ? "⚡ Shorts Üretimi Sürüyor..." : "⚡ Shorts Üretimini Başlat"}
+              {generating ? "⚡ Anlamsal Shorts Üretimi Sürüyor..." : "⚡ Anlamlı Shorts Üretimini Başlat"}
             </button>
 
-            {/* Görev Durumu Göstergesi */}
             {execStatus && (
               <div style={{
                 background: "rgba(255, 255, 255, 0.02)",
@@ -5135,10 +5297,9 @@ function ShortsCreatorPage({ selectedChannelId, channels, onStartShorts }) {
                 display: "flex",
                 flexDirection: "column",
                 gap: 12,
-                marginTop: 10
               }}>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                  <span style={{ fontSize: 13, fontWeight: 600, color: "var(--text-secondary)" }}>Arka Plan Görev Durumu</span>
+                  <span style={{ fontSize: 13, fontWeight: 600, color: "var(--text-secondary)" }}>Anlamsal Kesit Durumu</span>
                   <span className={`status-badge ${
                     execStatus === "success" ? "online" : execStatus === "failed" ? "offline" : "warning"
                   }`}>
@@ -5147,7 +5308,7 @@ function ShortsCreatorPage({ selectedChannelId, channels, onStartShorts }) {
                 </div>
                 {execId && (
                   <div style={{ fontSize: 11, fontFamily: "monospace", color: "var(--text-muted)" }}>
-                    Giriş ID: {execId}
+                    Görev ID: {execId}
                   </div>
                 )}
                 <div style={{
@@ -5162,6 +5323,45 @@ function ShortsCreatorPage({ selectedChannelId, channels, onStartShorts }) {
                 }}>
                   {execMessage || "Sıradaki işlemler hesaplanıyor..."}
                 </div>
+
+                {execClips.length > 0 && (
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(250px, 1fr))", gap: 12, marginTop: 4 }}>
+                    {execClips.map(cl => (
+                      <div
+                        key={cl.index}
+                        style={{
+                          background: "var(--bg-secondary)",
+                          border: "1px solid var(--border-subtle)",
+                          borderRadius: 10,
+                          padding: "12px 14px",
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 6,
+                        }}
+                      >
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                          <span style={{ fontSize: 11, fontWeight: 700, color: "var(--accent-primary)" }}>
+                            #{cl.index} • {fmtTime(cl.start)} – {fmtTime(cl.end)} ({Math.round(cl.duration)}s)
+                          </span>
+                          <span style={{
+                            fontSize: 11, fontWeight: 700, padding: "2px 7px", borderRadius: 8,
+                            background: "rgba(34, 197, 94, 0.14)", color: "#4ade80"
+                          }}>
+                            Skor {cl.viral_score}/100
+                          </span>
+                        </div>
+                        <div style={{ fontSize: 13.5, fontWeight: 700, color: "var(--text-primary)" }}>
+                          {cl.hook_title}
+                        </div>
+                        {cl.reason && (
+                          <div style={{ fontSize: 11.5, color: "var(--text-muted)", lineHeight: 1.4 }}>
+                            {cl.reason}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -5285,7 +5485,7 @@ function ServerRenderPage({ channels, onNavigateUpload }) {
                 display: "inline-flex", alignItems: "center", gap: 5
               }}>
                 <span style={{ width: 6, height: 6, borderRadius: "50%", background: serverOnline ? "#10b981" : "#f43f5e" }} />
-                {serverOnline ? "Bağlı & Aktif (132.226.187.103)" : "Bağlantı Kesildi"}
+                {serverOnline ? "Bağlı & Aktif (Oracle Cloud VPS)" : "Bağlantı Kesildi"}
               </span>
             </div>
             <p style={{ margin: "3px 0 0", fontSize: 12, color: "var(--text-muted)" }}>
@@ -8990,6 +9190,20 @@ export default function App() {
 
   // ── Routine pending approvals polling ──────────────────────────
   const [pendingRoutines, setPendingRoutines] = useState([]);
+  const [pulseCriticalCount, setPulseCriticalCount] = useState(0);
+
+  useEffect(() => {
+    const fetchPulseBadge = async () => {
+      try {
+        const r = await fetch("/api/channel-pulse/summary");
+        if (r.ok) {
+          const d = await r.json();
+          setPulseCriticalCount(d?.summary?.critical_count || 0);
+        }
+      } catch {}
+    };
+    fetchPulseBadge();
+  }, []);
 
   useEffect(() => {
     const poll = async () => {
@@ -9260,7 +9474,22 @@ export default function App() {
                   className={`nav-item ${activePage === item.id ? "active" : ""}`}
                   onClick={() => setActivePage(item.id)}>
                   <Icon className="nav-icon" size={16} />
-                  <span>{item.label}</span>
+                  <span style={{ flex: 1, textAlign: "left" }}>{item.label}</span>
+                  {item.id === "channel_pulse" && pulseCriticalCount > 0 && (
+                    <span
+                      style={{
+                        fontSize: 10.5,
+                        fontWeight: 700,
+                        padding: "1px 6px",
+                        borderRadius: 999,
+                        background: "#e11d48",
+                        color: "#fff",
+                        lineHeight: 1.4,
+                      }}
+                    >
+                      {pulseCriticalCount}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -9356,10 +9585,13 @@ export default function App() {
             <div>
               <div className="topbar-title">
                 {activePage === "dashboard" ? "Dashboard" : 
+                 activePage === "channel_pulse" ? "Kanal Nabzı & Üretim Radarı" :
                  activePage === "automation" ? "Otomasyon & Bulut Kuyruk Merkezi" :
                  activePage === "materials" ? "Üretim Materyalleri Merkezi" :
                  activePage === "story_studio" ? "Hikaye & Masal Atölyesi" :
                  activePage === "stickman_folder" ? "Klasörden Stickman Video" :
+                 activePage === "youtube_download" ? "YouTube'dan İndir" :
+                 activePage === "sim_film_studio" ? "Dijital İkiz Simülasyon Film Stüdyosu" :
                  activePage === "kontrol_videos" ? "Kontroldeki Videolar" :
                  activePage === "server_render" ? "Bulut Sunucu Video Üretim Merkezi" :
                  activePage === "youtube_upload" ? "YouTube Yükleme Merkezi" :
@@ -9373,6 +9605,8 @@ export default function App() {
               <div className="topbar-subtitle">
                 {activePage === "dashboard"
                   ? `${channels.length} kanal · ${groups.length} grup · ${channels.reduce((s, c) => s + (c.video_count || 0), 0)} video üretildi`
+                  : activePage === "channel_pulse"
+                  ? "Unutulan kanalları görün, bozuk klasörleri ayıklayın, yalnızca onaylı videoları YouTube'a zamanlayın."
                   : activePage === "automation"
                   ? "Seçilen planları tek tıkla Oracle Cloud sunucusuna aktarın, Mac'inizi kapatın. Videolar sunucuda sırayla derlenir ve saklanır."
                   : activePage === "materials"
@@ -9381,6 +9615,8 @@ export default function App() {
                   ? "Kullanıcı hikaye taslakları, Gemini ile senaryolaştırma ve partlara bölünmüş sinematik kod animasyonları"
                   : activePage === "stickman_folder"
                   ? "Remotion stickman klasörünü klon seslerle videoya dönüştürün"
+                  : activePage === "sim_film_studio"
+                  ? "Yerel Ollama yapay zekasını simülasyonda yaşatıp kayıtlarını klon sesli Remotion filmine dönüştürün"
                   : activePage === "kontrol_videos"
                   ? "Kanalların kontrol klasöründeki videoları inceleyin, önizleyin ve onaylayarak yüklenecek klasörüne aktarın."
                   : activePage === "server_render"
@@ -9445,6 +9681,21 @@ export default function App() {
           <main className="main-content">
             <ErrorBoundary fallbackTitle="Sayfa yüklenirken bir sorun oluştu">
               {activePage === "settings" ? <SettingsPage /> :
+               activePage === "channel_pulse" ? (
+                 <ChannelPulsePage
+                   onSummaryChange={(sum) => setPulseCriticalCount(sum?.critical_count || 0)}
+                   onNavigateStudio={(cid, studioPage) => {
+                     setSelectedChannelId(cid);
+                     setSelectedGroupId(null);
+                     setActivePage(studioPage || "automation");
+                   }}
+                   onNavigateUpload={(cid) => {
+                     setSelectedChannelId(cid);
+                     setSelectedGroupId(null);
+                     setActivePage("youtube_upload");
+                   }}
+                 />
+               ) :
                activePage === "automation" ? (
                  <AutomationPage
                    channels={channels}
@@ -9471,6 +9722,12 @@ export default function App() {
                ) :
                activePage === "stickman_folder" ? (
                 <StickmanFolderStudio />
+               ) :
+               activePage === "youtube_download" ? (
+                <YoutubeDownloader />
+               ) :
+               activePage === "sim_film_studio" ? (
+                <SimulationFilmStudioPage channels={channels} />
                ) :
                activePage === "kontrol_videos" ? (
                  <KontrolVideosPage

@@ -94,10 +94,11 @@ class ChatterboxAudioGenerator:
                 except Exception as rag_err:
                     print(f"[CHATTERBOX] RAG ses eşleme uyarısı: {rag_err}")
 
-            # Varsayılan Türkçe ses için projenin özgün hibrit referans sesi
+            # Varsayılan Türkçe ses için onaylı yerel Türkçe klon referansı (Yapildi 1)
             if not audio_prompt_path and lang_id == "tr":
                 for c in [
-                    os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "data", "voice_clones", "vc_1792868444", "voice.wav")),
+                    os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "data", "voice_clones", "vc_1796243800", "voice.pt")),
+                    os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "data", "voice_clones", "vc_1796243800", "voice.wav")),
                     "/home/ubuntu/yt-render-server/assets/whatsapp/assets/voice_samples/hybrid_male.wav",
                     os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "config", "assets", "whatsapp", "assets", "voice_samples", "hybrid_male.wav")),
                     os.path.abspath(os.path.join(os.path.dirname(__file__), "assets", "whatsapp", "assets", "voice_samples", "hybrid_male.wav")),
@@ -120,11 +121,16 @@ class ChatterboxAudioGenerator:
             def analyze_emotion(seg_txt: str) -> str:
                 t_low = seg_txt.lower()
                 laugh = ["haha", "ahah", "hehe", "hihi", "kıkır", "sjsj", "lol", "lmao"]
-                sigh = ["uff", "pff", "oof", "aman", "of", "ah", "eyvah", "vah", "yuh", "çüş", "yeter"]
+                angry = [
+                    "yeter", "kes", "sus", "defol", "saçmalama", "ne diyorsun", "nasıl yaparsın",
+                    "sinir", "öfke", "kızgın", "yalan", "yalancı", "hain", "bıktım", "hesap soracağım",
+                    "angry", "furious", "shut up", "liar", "enough", "betrayed",
+                ]
+                sigh = ["uff", "pff", "oof", "aman", "of", "ah", "eyvah", "vah", "yuh", "çüş"]
                 whisper = ["şşş", "fısır", "fısıldadı", "sessizce", "gizlice", "psst", "çaktırma"]
                 excited = [
                     "heyecan", "inanılmaz", "mükemmel", "harika", "süper", "şok", "büyük", "patlama", "hızlı", "onaylandı",
-                    "incredible", "amazing", "exciting", "shocking", "explosion", "awesome", "unbelievable", "huge", "furious",
+                    "incredible", "amazing", "exciting", "shocking", "explosion", "awesome", "unbelievable", "huge",
                 ]
                 dramatic = [
                     "gizem", "karanlık", "tehlike", "korku", "ölüm", "sır", "dehşet", "derin", "tuzak", "fırtına",
@@ -132,7 +138,7 @@ class ChatterboxAudioGenerator:
                     "mystery", "dark", "danger", "fear", "death", "secret", "horror", "deep", "hidden", "dramatic",
                 ]
                 sad = [
-                    "üzgün", "yalnız", "kayıp", "sessiz", "hoşçakal", "ağla", "hüzün",
+                    "üzgün", "yalnız", "kayıp", "sessiz", "hoşçakal", "ağla", "hüzün", "kırgın", "özledim",
                     "sad", "lonely", "lost", "silent", "goodbye", "cry", "grief", "melancholy",
                 ]
                 happy = [
@@ -142,10 +148,12 @@ class ChatterboxAudioGenerator:
 
                 if _has_word(t_low, laugh):
                     return "laugh"
-                if _has_word(t_low, sigh):
-                    return "sigh"
+                if _has_word(t_low, angry):
+                    return "angry"
                 if _has_word(t_low, whisper):
                     return "whisper"
+                if _has_word(t_low, sigh):
+                    return "sigh"
                 if _has_word(t_low, excited):
                     return "excited"
                 if _has_word(t_low, dramatic):
@@ -154,38 +162,49 @@ class ChatterboxAudioGenerator:
                     return "sad"
                 if _has_word(t_low, happy):
                     return "happy"
+                if seg_txt.strip().endswith("!"):
+                    return "angry" if len(seg_txt.split()) <= 5 else "excited"
                 if seg_txt.strip().endswith(("?", "?!")):
                     return "excited"
                 return "neutral"
 
             def get_emotion_params(emo: str, synth_style: str = "default", synth_role: str = None) -> tuple[float, float, float, float]:
+                """Duyguya göre genişletilmiş (exaggeration, temperature, cfg_weight, repetition_penalty) döndürür."""
                 e = emo.lower().strip()
                 st = (synth_style or "default").lower().strip()
                 rl = (synth_role or "").lower().strip()
 
                 if st == "storytelling":
-                    if e in ("sad", "whisper", "sigh"):
-                        return 0.48, 0.58, 0.48, 1.24
-                    if rl in ("male_1", "male_2", "female_1", "female_2", "elder_mystery") or e in ("excited", "happy", "laugh"):
-                        return 0.65, 0.72, 0.40, 1.22
-                    return 0.58, 0.68, 0.42, 1.22
+                    if e == "whisper":
+                        return 0.20, 0.38, 0.72, 1.36
+                    if e in ("sad", "sigh"):
+                        return 0.35, 0.48, 0.62, 1.32
+                    if e == "angry":
+                        return 1.25, 0.65, 0.26, 1.38
+                    if e in ("excited", "laugh"):
+                        return 1.10, 0.70, 0.28, 1.34
+                    if e in ("dramatic", "mysterious", "shocked"):
+                        return 0.95, 0.65, 0.32, 1.32
+                    if e == "happy":
+                        return 0.85, 0.68, 0.36, 1.30
+                    if rl in ("male_1", "male_2", "female_1", "female_2", "elder_mystery"):
+                        return 0.58, 0.60, 0.46, 1.28
+                    return 0.55, 0.60, 0.48, 1.28
 
-                # Döndürülen: (exaggeration, temperature, cfg_weight, repetition_penalty)
-                if e == "laugh":
-                    return 0.42, 0.49, 0.74, 1.34
-                elif e == "sigh":
-                    return 0.32, 0.38, 0.70, 1.30
-                elif e == "whisper":
-                    return 0.22, 0.30, 0.84, 1.38
-                elif e == "excited":
-                    return 0.38, 0.48, 0.72, 1.35
+                # default mod
+                if e == "whisper":
+                    return 0.20, 0.34, 0.78, 1.38
+                elif e in ("sad", "sigh"):
+                    return 0.32, 0.44, 0.66, 1.32
+                elif e == "angry":
+                    return 1.15, 0.60, 0.28, 1.38
+                elif e in ("excited", "laugh"):
+                    return 1.00, 0.64, 0.32, 1.34
                 elif e in ("dramatic", "mysterious", "shocked"):
-                    return 0.35, 0.45, 0.70, 1.35
-                elif e == "sad":
-                    return 0.32, 0.42, 0.68, 1.30
+                    return 0.88, 0.60, 0.36, 1.32
                 elif e == "happy":
-                    return 0.36, 0.46, 0.72, 1.32
-                return 0.34, 0.44, 0.70, 1.30
+                    return 0.78, 0.60, 0.40, 1.30
+                return 0.50, 0.54, 0.52, 1.30
 
             def clean_tts_text(raw: str) -> str:
                 if not raw:
@@ -335,8 +354,90 @@ class ChatterboxAudioGenerator:
             scene_wavs = []
             current_offset = 0.0
             
+            def _trim_silence_and_tail_hallucination(wav_arr: np.ndarray, sr: int) -> np.ndarray:
+                """Baş/son sessizlikleri ve sondaki uzun boşluk sonrası gelen kısa halüsinasyon gürültüsünü temizler."""
+                abs_w = np.abs(wav_arr)
+                above = np.where(abs_w > 0.005)[0]
+                if len(above) == 0:
+                    return wav_arr
+                s_i = max(0, above[0] - int(sr * 0.02))
+                e_i = min(len(wav_arr), above[-1] + int(sr * 0.03))
+                trimmed = wav_arr[s_i:e_i]
+
+                # 25ms pencerelerle son %35'lik kısımda >= 0.55s sessizlik sonrası izole kısa gürültü adası var mı kontrol et
+                win = max(1, int(sr * 0.025))
+                n_frames = len(trimmed) // win
+                if n_frames >= 32:
+                    frames = trimmed[: n_frames * win].reshape(n_frames, win)
+                    rms_env = np.sqrt(np.mean(frames ** 2, axis=1))
+                    silent = rms_env < 0.008
+                    min_gap_frames = int(0.55 / 0.025)  # 22 frame
+                    max_tail_frames = int(0.95 / 0.025)  # 38 frame
+                    start_scan = int(n_frames * 0.55)
+                    run_len = 0
+                    gap_start = -1
+                    for fi in range(start_scan, n_frames):
+                        if silent[fi]:
+                            if run_len == 0:
+                                gap_start = fi
+                            run_len += 1
+                        else:
+                            if run_len >= min_gap_frames and (n_frames - fi) <= max_tail_frames:
+                                cut_sample = min(len(trimmed), (gap_start + 1) * win + int(sr * 0.02))
+                                print(f"[CHATTERBOX] Sondaki izole halüsinasyon kuyruğu temizlendi ({(len(trimmed)-cut_sample)/sr:.2f}s kesildi).")
+                                return trimmed[:cut_sample]
+                            run_len = 0
+                            gap_start = -1
+                return trimmed
+
+            def _detect_hallucination(wav_arr: np.ndarray, sr: int, n_words: int) -> tuple[bool, float, str]:
+                """Çok metrikli ses halüsinasyonu tespiti: (anomali_mi, skor, neden)."""
+                dur_s = len(wav_arr) / sr
+                wc = max(n_words, 1)
+                w_rate = dur_s / wc
+                rms = float(np.sqrt(np.mean(wav_arr ** 2))) if len(wav_arr) > 0 else 0.0
+                clip_ratio = float(np.mean(np.abs(wav_arr) > 0.99)) if len(wav_arr) > 0 else 0.0
+
+                # İçeride 0.95s'den uzun ölü sessizlik boşluğu (konuşma bitip tekrar saçmalama belirtisi)
+                max_internal_gap = 0.0
+                win = max(1, int(sr * 0.025))
+                n_frames = len(wav_arr) // win
+                if n_frames > 12:
+                    frames = wav_arr[: n_frames * win].reshape(n_frames, win)
+                    rms_env = np.sqrt(np.mean(frames ** 2, axis=1))
+                    run = 0
+                    max_run = 0
+                    for v in (rms_env < 0.007):
+                        if v:
+                            run += 1
+                            if run > max_run:
+                                max_run = run
+                        else:
+                            run = 0
+                    max_internal_gap = max_run * 0.025
+
+                reasons = []
+                if dur_s < 0.15 or (wc >= 3 and w_rate < 0.16):
+                    reasons.append(f"aşırı hızlı/yutulmuş ({w_rate:.2f}s/kelime)")
+                if (w_rate > 0.92 and dur_s > 2.4) or dur_s > max(3.6, wc * 0.95 + 1.5):
+                    reasons.append(f"uzamış/kekeleme ({dur_s:.2f}s, {w_rate:.2f}s/kelime)")
+                if max_internal_gap >= 0.95:
+                    reasons.append(f"iç ölü boşluk ({max_internal_gap:.2f}s)")
+                if rms < 0.004:
+                    reasons.append(f"sessiz/çökmüş sinyal (rms={rms:.4f})")
+                if clip_ratio > 0.04:
+                    reasons.append(f"aşırı patlama/gürültü (clip={clip_ratio:.2%})")
+
+                # Doğal konuşma hızı (~0.38s/kelime) + iç boşluk + patlama bazlı kalite skoru (düşük = daha iyi)
+                score = abs(w_rate - 0.38) + max(0.0, max_internal_gap - 0.45) * 2.0 + clip_ratio * 10.0 + (2.0 if rms < 0.004 else 0.0)
+                return (len(reasons) > 0), score, ", ".join(reasons)
+
+            prompt_path_valid = audio_prompt_path if audio_prompt_path and os.path.exists(audio_prompt_path) else None
+
             for idx, seg in enumerate(segments):
-                seg_text = seg["text"]
+                seg_text = seg["text"].strip()
+                # Sonu noktalama olmadan biten parçalarda Chatterbox kuyruk halüsinasyonuna yatkındır
+                tts_text = seg_text if seg_text.endswith((".", "!", "?", ",", ";", ":")) else (seg_text + ".")
                 emotion_tag = seg.get("emotion", "")
                 scene_idx = seg.get("scene_idx", 0)
                 
@@ -350,9 +451,9 @@ class ChatterboxAudioGenerator:
                 
                 try:
                     wav = model.generate(
-                        text=seg_text,
+                        text=tts_text,
                         language_id=lang_id,
-                        audio_prompt_path=audio_prompt_path if audio_prompt_path and os.path.exists(audio_prompt_path) else None,
+                        audio_prompt_path=prompt_path_valid,
                         exaggeration=exg,
                         temperature=tmp,
                         cfg_weight=cfg,
@@ -364,57 +465,84 @@ class ChatterboxAudioGenerator:
                         raise RuntimeError("Seçilen klon ses sentez sırasında uygulanamadı.") from gen_err
                     print(f"[CHATTERBOX] Segment üretim hatası: {gen_err}, güvenli fallback deneniyor...")
                     wav = model.generate(
-                        text=seg_text,
+                        text=tts_text,
                         language_id=lang_id,
                         audio_prompt_path=None,
-                        exaggeration=0.30,
-                        temperature=0.35,
-                        cfg_weight=0.80,
-                        repetition_penalty=1.40
+                        exaggeration=0.32,
+                        temperature=0.36,
+                        cfg_weight=0.76,
+                        repetition_penalty=1.42
                     )
                     wav_np = wav.squeeze(0).cpu().numpy()
                 
-                # Baş ve sondaki aşırı boşlukları kırp
-                abs_wav = np.abs(wav_np)
-                thresh = 0.005
-                above_thresh = np.where(abs_wav > thresh)[0]
-                if len(above_thresh) > 0:
-                    start_idx = max(0, above_thresh[0] - int(model.sr * 0.02))
-                    end_idx = min(len(wav_np), above_thresh[-1] + int(model.sr * 0.03))
-                    wav_np = wav_np[start_idx:end_idx]
-                
-                dur = len(wav_np) / model.sr
+                wav_np = _trim_silence_and_tail_hallucination(wav_np, model.sr)
                 seg_words_count = max(len(seg_text.split()), 1)
-                word_rate = dur / seg_words_count
+                is_bad, best_score, bad_reason = _detect_hallucination(wav_np, model.sr, seg_words_count)
+                dur = len(wav_np) / model.sr
                 
-                # ANOMALİ / SAÇMALAMA KONTROLÜ:
-                # Normal konuşma 0.25 - 0.55 sn/kelimedir. Eğer >1.05 sn/kelime ise model takılmış/saçmalamıştır.
-                if (word_rate > 1.05 and dur > 2.8) or dur < 0.15:
-                    print(f"[CHATTERBOX] Uyarı: Segmentte kekeleme/anomali tespit edildi ({dur:.2f}s, {seg_words_count} kelime, {word_rate:.2f}s/kelime). Ultra-güvenli modda düzeltiliyor...")
-                    try:
-                        wav_retry = model.generate(
-                            text=seg_text,
-                            language_id=lang_id,
-                            audio_prompt_path=audio_prompt_path if audio_prompt_path and os.path.exists(audio_prompt_path) else None,
-                            exaggeration=0.28,
-                            temperature=0.32,
-                            cfg_weight=0.82,
-                            repetition_penalty=1.45
-                        )
-                        wav_np_retry = wav_retry.squeeze(0).cpu().numpy()
-                        abs_w = np.abs(wav_np_retry)
-                        ab = np.where(abs_w > 0.005)[0]
-                        if len(ab) > 0:
-                            s_i = max(0, ab[0] - int(model.sr * 0.02))
-                            e_i = min(len(wav_np_retry), ab[-1] + int(model.sr * 0.03))
-                            wav_np_retry = wav_np_retry[s_i:e_i]
-                        dur_retry = len(wav_np_retry) / model.sr
-                        if (dur_retry / seg_words_count) < word_rate:
-                            wav_np = wav_np_retry
-                            dur = dur_retry
-                            print(f"[CHATTERBOX] Düzeltme başarılı: Yeni süre {dur:.2f}s")
-                    except Exception as ret_err:
-                        print(f"[CHATTERBOX] Düzeltme yeniden deneme hatası: {ret_err}")
+                # 2 AŞAMALI HALÜSİNASYON KORUMASI: önce duyguyu hafifçe dizginle, yetmezse ultra-güvenli çıpaya geç
+                if is_bad:
+                    print(f"[CHATTERBOX] Halüsinasyon/anomali tespit edildi ({bad_reason}). Kademeli düzeltme başlatılıyor...")
+                    retry_profiles = [
+                        (
+                            "duygu-dengeli",
+                            max(0.45, round(exg - 0.28, 2)),
+                            max(0.42, round(tmp - 0.10, 2)),
+                            min(0.68, round(cfg + 0.14, 2)),
+                            min(1.42, round(rep_pen + 0.06, 2)),
+                        ),
+                        ("ultra-güvenli", 0.35, 0.36, 0.74, 1.45),
+                    ]
+                    for label, r_exg, r_tmp, r_cfg, r_rep in retry_profiles:
+                        try:
+                            wav_retry = model.generate(
+                                text=tts_text,
+                                language_id=lang_id,
+                                audio_prompt_path=prompt_path_valid,
+                                exaggeration=r_exg,
+                                temperature=r_tmp,
+                                cfg_weight=r_cfg,
+                                repetition_penalty=r_rep
+                            )
+                            cand = _trim_silence_and_tail_hallucination(wav_retry.squeeze(0).cpu().numpy(), model.sr)
+                            cand_bad, cand_score, cand_reason = _detect_hallucination(cand, model.sr, seg_words_count)
+                            if cand_score < best_score or not cand_bad:
+                                wav_np = cand
+                                best_score = cand_score
+                                dur = len(wav_np) / model.sr
+                                print(f"[CHATTERBOX] '{label}' denemesi seçildi (süre={dur:.2f}s, temiz={not cand_bad}).")
+                            if not cand_bad:
+                                break
+                            print(f"[CHATTERBOX] '{label}' denemesinde kalan uyarı: {cand_reason}")
+                        except Exception as ret_err:
+                            print(f"[CHATTERBOX] '{label}' yeniden deneme hatası: {ret_err}")
+
+                # Duyguya özel saf dinamik seviye ayarı (phase-vocoder / time_stretch / pitch_shift YOK — %100 doğal klon sesi)
+                def _apply_emotion_dsp(arr: np.ndarray, sr: int, emo: str) -> np.ndarray:
+                    e = (emo or "neutral").lower().strip()
+                    if e == "neutral" or len(arr) < int(sr * 0.15):
+                        return arr
+                    gain_map = {
+                        "whisper": 0.68,
+                        "sad": 0.88,
+                        "sigh": 0.88,
+                        "dramatic": 0.98,
+                        "mysterious": 0.95,
+                        "shocked": 1.04,
+                        "happy": 1.04,
+                        "excited": 1.06,
+                        "laugh": 1.05,
+                        "angry": 1.12,
+                    }
+                    gain = gain_map.get(e, 1.0)
+                    y = arr.astype(np.float32, copy=True) * gain
+                    peak = float(np.max(np.abs(y))) if len(y) > 0 else 0.0
+                    if peak > 0.95:
+                        y = y * (0.95 / peak)
+                    return y
+
+                wav_np = _apply_emotion_dsp(wav_np, model.sr, emotion_tag)
+                dur = len(wav_np) / model.sr
 
                 # Yumuşak cosine micro-fade (15ms giriş / 25ms çıkış) ile sert dijtal kesmeleri önle
                 fade_in_n = int(model.sr * 0.015)

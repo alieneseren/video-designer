@@ -1627,10 +1627,10 @@ class TestTier2F26RemoteVPSEnvironmentBoundaries(E2ETestCase):
         self.assertIn("--exclude node_modules", cmd_str)
 
     def test_f26_remote_vps_ip_and_user_specification(self):
-        """Target remote VPS IP (132.226.187.103) and user (ubuntu) are validated."""
-        vps_ip = "132.226.187.103"
+        """Target remote VPS IP (203.0.113.10) and user (ubuntu) are validated."""
+        vps_ip = "203.0.113.10"
         vps_user = "ubuntu"
-        self.assertEqual(vps_ip, "132.226.187.103")
+        self.assertEqual(vps_ip, "203.0.113.10")
         self.assertEqual(vps_user, "ubuntu")
 
 

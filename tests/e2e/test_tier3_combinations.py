@@ -583,7 +583,7 @@ class TestTier3Combinations(E2ETestCase):
     # ------------------------------------------------------------------------
     def test_f26_f27_remote_vps_code_sync_paired_with_remote_live_execution(self):
         """F26 + F27: Rsync deployment sync contract followed by remote execution dispatch."""
-        vps_host = "132.226.187.103"
+        vps_host = "203.0.113.10"
         vps_user = "ubuntu"
         target_dir = "/home/ubuntu/yt-remote-worker/"
 
@@ -593,7 +593,7 @@ class TestTier3Combinations(E2ETestCase):
             + " ".join(f"--exclude='{e}'" for e in rsync_excludes)
             + f" {PROJECT_ROOT}/ {vps_user}@{vps_host}:{target_dir}"
         )
-        self.assertIn("132.226.187.103", rsync_cmd)
+        self.assertIn("203.0.113.10", rsync_cmd)
         self.assertIn("--exclude='.venv'", rsync_cmd)
 
         remote_exec_cmd = (

@@ -85,12 +85,22 @@ function matchChannelObj(detected, ch) {
     return true;
   }
 
-  // 4. Token overlap match
-  const cleanTokens = (s) => String(s).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 2);
+  // 4. Token overlap match (supports CamelCase, underscores, and handle tokens)
+  const cleanTokens = (s) => String(s)
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(w => w.length > 2);
   const wDet = cleanTokens(detected);
-  const wName = cleanTokens(ch.name || "");
-  const common = wDet.filter(w => wName.includes(w));
-  if (common.length >= 1 && common.length >= Math.min(wDet.length, wName.length) * 0.5) {
+  const wCand = Array.from(new Set([
+    ...cleanTokens(ch.name || ""),
+    ...cleanTokens(ch.channel_id || ""),
+    ...cleanTokens(ch.youtube_handle || ""),
+  ]));
+  const common = wDet.filter(w => wCand.includes(w));
+  if (common.length >= 1 && common.length >= Math.min(wDet.length, wCand.length) * 0.5) {
     return true;
   }
 
@@ -554,6 +564,8 @@ async function fillStudio() {
     plan_id:        v.plan_id || "",
     language:       v.language || "en",
     channel_id:     v.channel_id || "",
+    channel_name:   v.channel_name || "",
+    category:       v.category || v.topic_category || "",
     timestamp:      Date.now(),
     kidsOption:     kidsOption,
     autoDate:       autoDate,
@@ -649,7 +661,9 @@ if (seriesFillBtn) {
       total_episodes: v.total_episodes || null, thumbnail_url: v.thumbnail_url || null,
       thumbnail_path: v.thumbnail_path || null, shorts_mode: Boolean(v.shorts_mode),
       video_path: v.video_path, plan_id: v.plan_id || "", language: v.language || "tr",
-      channel_id: v.channel_id || "", timestamp: Date.now(), kidsOption, autoDate, startDate,
+      channel_id: v.channel_id || "", channel_name: v.channel_name || "",
+      category: v.category || v.topic_category || "",
+      timestamp: Date.now(), kidsOption, autoDate, startDate,
       _visibilityMode: visibilityMode, _chanSettings: { visibilityMode, seriesSpacing, autoThumbnail: true },
     }));
 

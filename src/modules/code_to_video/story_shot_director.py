@@ -14,6 +14,27 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from src.narrative_engine.character_arc_truby import CharacterArcTruby
 from src.narrative_engine.save_the_cat_adapter import SaveTheCatAdapter, ShortMicroPhase
+from src.narrative_engine.narrative_blueprint import (
+    build_narrative_blueprint,
+    compute_scaled_sequences,
+)
+from src.narrative_engine.tension_and_retention import (
+    CameraFraming,
+    EmotionalCurveState,
+    derive_neurocognition_for_shot,
+    infer_dramatic_motor,
+    plan_leitmotif_cues,
+)
+from src.narrative_engine.shot_production_schema import (
+    AuditoryDesignSpec,
+    DramaBlueprint,
+    NarrativeBeatSpec,
+    PipelineRoute,
+    SequenceMetadataSpec,
+    ShotProductionSchema,
+    VisualGenerationSpec,
+)
+from src.narrative_engine.diagnostic_validator import NarrativeDiagnosticValidator
 
 MODERN_SETS = [
     "bedroom_desk",
@@ -323,6 +344,11 @@ def compute_hollywood_phases(duration_sec: float, lang: str = "tr") -> List[Dict
             }
         )
     return out
+
+
+def compute_sequence_timeline(duration_sec: float, lang: str = "tr") -> List[Dict[str, Any]]:
+    """Computes scaled USC 8-Sequence breakdown for long-form stories (>= 120s)."""
+    return compute_scaled_sequences(duration_sec, lang=lang)
 
 
 def _has_story_drama_cues(text_low: str) -> bool:
@@ -1575,6 +1601,17 @@ def build_hollywood_storyboard(
     dur = max(6.0, float(duration_sec or words_data.get("duration") or 20.0))
     is_widescreen = str(aspect_ratio or "9:16").strip() == "16:9"
     phases = compute_hollywood_phases(dur, lang=lang)
+    story_category = str((story_profile or {}).get("category") or "story").strip()
+    blueprint_dict = build_narrative_blueprint(
+        duration_sec=dur,
+        title=title,
+        narration_text=narration_text,
+        lang=lang,
+        category=story_category,
+        pipeline_route=PipelineRoute.THREEJS_3D_BENDY,
+    )
+    blueprint_sequences = blueprint_dict.get("sequences") or []
+    dramatic_motor_enum = infer_dramatic_motor(f"{title or ''} {narration_text or ''}", category=story_category)
     beats_blob = " ".join(str(b.get("description") or "") for b in (scene_beats or []))
     full_story_ctx = f"{title or ''} {narration_text or ''} {beats_blob}"
     is_modern, sets, hero_prop = select_story_sets(title, narration_text, story_profile=story_profile, scene_beats=scene_beats)
@@ -2015,9 +2052,38 @@ def build_hollywood_storyboard(
                 actors_frame[guest_role] = guest_spec
                 look_target = list(CAM_PRESETS[cam_name]["look"])
 
+        # Apply Section 3 Neurocognition framing & pacing directives without breaking valid CAM_PRESETS
+        _seq_list = blueprint_sequences or []
+        _active_seq = next(
+            (sq for sq in _seq_list if float(sq.get("start_sec", 0.0)) <= s_t <= float(sq.get("end_sec", dur)) + 0.05),
+            _seq_list[-1] if _seq_list else {},
+        )
+        _is_seq_end = (idx + 1 == n_beats) or (
+            bool(_active_seq) and abs(e_t - float(_active_seq.get("end_sec", dur))) <= 1.25 and bool(_active_seq.get("has_relief_beat"))
+        )
+        _neuro = derive_neurocognition_for_shot(
+            progress_pct=(s_t / max(0.1, dur)) * 100.0,
+            beat_text=beat_text,
+            phase_name=str(phase_match.get("phase") or ""),
+            is_sequence_end=_is_seq_end,
+            is_cliffhanger=False,
+            has_multiple_actors=(len(actors_frame) >= 2),
+        )
+        if not (is_opening_bookend or is_closing_bookend):
+            if _neuro.camera_framing == CameraFraming.EXTREME_CLOSE_UP and "tight_punch" in CAM_PRESETS and len(actors_frame) <= 1:
+                cam_name = "tight_punch"
+                look_target = list(CAM_PRESETS[cam_name]["look"])
+            elif _neuro.camera_framing == CameraFraming.WIDE_SHOT and _is_seq_end:
+                cand_wide = "wide_two_shot" if len(actors_frame) >= 2 else "wide_reveal"
+                if cand_wide in CAM_PRESETS:
+                    cam_name = cand_wide
+                    look_target = list(CAM_PRESETS[cam_name]["look"])
+
         preset = CAM_PRESETS[cam_name]
         move_type: Optional[str] = None
         move_dur = preset["dur"]
+        if _neuro.temporal_stretching < 0.85:
+            move_dur = round(min(1.4, preset["dur"] / max(0.5, _neuro.temporal_stretching)), 3)
         if idx > 0:
             if switched_set:
                 move_type = "whip"
@@ -2063,6 +2129,13 @@ def build_hollywood_storyboard(
                 "speaker": sp_role,
                 "show_narrator_pip": show_narr_pip,
                 "actors": actors_frame,
+                "camera_preset": cam_name,
+                "_neuro": _neuro,
+                "_seq": _active_seq,
+                "_phase": phase_match,
+                "_beat_text": beat_text,
+                "_sfx_kind": sfx_kind,
+                "_is_seq_end": _is_seq_end,
             }
         )
 
@@ -2376,7 +2449,114 @@ def build_hollywood_storyboard(
     if (not hide_narrator) and host_species == "wise_uncle" and not host_label:
         host_label = "Niyaz Dayı"
 
-    return {
+    # Build ShotProductionSchema (`narrative_meta`) cleanly for every shot (including override shots)
+    shot_schemas: List[ShotProductionSchema] = []
+    for s_idx, sh in enumerate(shots):
+        s_start = float(sh.get("start", 0.0))
+        s_end = max(s_start + 0.1, float(sh.get("end", dur)))
+        sp_r = str(sh.get("speaker") or "narrator")
+        sh_set = str(sh.get("set") or (used_sets[0] if used_sets else "bedroom_desk"))
+        cam_p = str(sh.pop("camera_preset", None) or sh.get("camera_preset") or "medium_two_shot")
+        b_txt = str(sh.pop("_beat_text", "") or "")
+        neuro_obj = sh.pop("_neuro", None)
+        seq_obj = sh.pop("_seq", None)
+        phase_obj = sh.pop("_phase", None)
+        sfx_k = sh.pop("_sfx_kind", None)
+        is_rel = bool(sh.pop("_is_seq_end", False))
+
+        if not isinstance(seq_obj, dict) or not seq_obj:
+            seq_obj = next(
+                (sq for sq in blueprint_sequences if float(sq.get("start_sec", 0.0)) <= s_start <= float(sq.get("end_sec", dur)) + 0.05),
+                blueprint_sequences[-1] if blueprint_sequences else {"sequence_number": 1, "dramatic_question": title or "Story tension", "tension_rating": 5},
+            )
+        if not isinstance(phase_obj, dict) or not phase_obj:
+            phase_obj = next((p for p in phases if float(p["start_sec"]) <= s_start <= float(p["end_sec"]) + 0.05), phases[-1])
+        if neuro_obj is None:
+            neuro_obj = derive_neurocognition_for_shot(
+                progress_pct=(s_start / max(0.1, dur)) * 100.0,
+                beat_text=b_txt,
+                phase_name=str(phase_obj.get("phase") or ""),
+                is_sequence_end=is_rel,
+                is_cliffhanger=False,
+                has_multiple_actors=(len(sh.get("actors") or {}) >= 2),
+            )
+        if neuro_obj.flashback_interruption and 0.5 < s_start < dur - 0.5:
+            t_fb = round(s_start, 3)
+            if all(abs(t_fb - tf) > 0.25 for tf in flash_at):
+                flash_at.append(t_fb)
+        if neuro_obj.cliffhanger_hold and s_end < dur - 0.15:
+            cues.append({"t": round(max(s_start, s_end - 0.25), 3), "type": "boom", "dur": 0.6, "gain": 0.72})
+
+        actor_keys = list((sh.get("actors") or {}).keys())
+        anchor_id = sp_r if sp_r in actor_keys else (actor_keys[0] if actor_keys else "narrator")
+        sfx_list = [str(sfx_k)] if sfx_k else []
+        schema_item = ShotProductionSchema(
+            shot_id=f"SHOT_{s_idx:03d}",
+            sequence_metadata=SequenceMetadataSpec(
+                sequence_number=max(1, min(8, int(seq_obj.get("sequence_number") or 1))),
+                dramatic_question=str(seq_obj.get("dramatic_question") or title or "Central dramatic premise"),
+                dangling_cause=str(seq_obj.get("dangling_cause") or ""),
+                target_duration_seconds=round(s_end - s_start, 3),
+                tension_rating=max(1, min(10, int(seq_obj.get("tension_rating") or 5))),
+                has_relief_beat=is_rel or bool(seq_obj.get("has_relief_beat")),
+            ),
+            narrative_beat=NarrativeBeatSpec(
+                beat_type=str(phase_obj.get("title_en") or phase_obj.get("phase") or "Fun and Games"),
+                character_internal_state=f"{phase_obj.get('hauge_stage', 'Identity')} ({phase_obj.get('truby_step', 'Desire')})",
+                expectation_gap="",
+                dramatic_irony=None,
+                plant_payoff_ref=None,
+            ),
+            retention_and_neurocognition=neuro_obj,
+            visual_generation_parameters=VisualGenerationSpec(
+                pipeline_route=PipelineRoute.THREEJS_3D_BENDY,
+                character_anchor_id=anchor_id,
+                set_id=sh_set,
+                camera_preset=cam_p,
+            ),
+            auditory_design=AuditoryDesignSpec(
+                dialogue_line=b_txt[:220],
+                speaker_role=sp_r,
+                leitmotif_ref=None,
+                sound_fx=sfx_list,
+            ),
+        )
+        sh["narrative_meta"] = schema_item.to_storyboard_meta()
+        shot_schemas.append(schema_item)
+
+    flash_at.sort()
+    cues.sort(key=lambda c: float(c.get("t", 0.0)))
+
+    leitmotif_objs = plan_leitmotif_cues(
+        shots,
+        category=story_category,
+        theme="modern" if is_modern else "historical_fantasy",
+        duration_sec=dur,
+    )
+    leitmotif_cues = [c.model_dump(mode="json") | {"start_sec": c.start_sec} for c in leitmotif_objs]
+
+    # Link nearest active leitmotif_ref onto matching shots cleanly
+    for lc in leitmotif_cues:
+        lc_t = float(lc["trigger_sec"])
+        for sh, sc in zip(shots, shot_schemas):
+            if float(sh.get("start", 0.0)) <= lc_t <= float(sh.get("end", dur)) + 0.05:
+                sc.auditory_design.leitmotif_ref = str(lc["motif"])
+                sh["narrative_meta"]["auditory_design"]["leitmotif_ref"] = str(lc["motif"])
+                break
+
+    drama_bp = DramaBlueprint(
+        episode_id=re.sub(r"[^a-zA-Z0-9_-]", "_", (title or "episode").lower()).strip("_") or "episode",
+        mode=str(blueprint_dict.get("mode") or ("long_8sequence" if dur >= 120.0 else "shorts_6phase")),
+        duration_sec=round(dur, 3),
+        language=lang or "tr",
+        dramatic_motor=dramatic_motor_enum,
+        sequences=blueprint_sequences,
+        plants_payoffs=[],
+        leitmotif_cues=leitmotif_objs,
+        shots=shot_schemas,
+    )
+
+    storyboard_out: Dict[str, Any] = {
         "version": 3,
         "title": title,
         "fps": int(fps),
@@ -2404,3 +2584,9 @@ def build_hollywood_storyboard(
         "overlays": overlays,
         "ardy_requests": ardy_requests,
     }
+
+    diag_report = NarrativeDiagnosticValidator().validate(storyboard_out, blueprint=drama_bp, auto_heal=True)
+    storyboard_out["drama_blueprint"] = drama_bp.model_dump(mode="json")
+    storyboard_out["leitmotif_cues"] = leitmotif_cues
+    storyboard_out["diagnostic_report"] = diag_report.model_dump(mode="json")
+    return storyboard_out
