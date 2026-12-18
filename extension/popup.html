@@ -191,13 +191,20 @@
       </summary>
       <div style="display:flex; flex-direction:column; gap:7px; margin-top:8px;">
         <input id="oracleBrokerUrl" class="input" type="text" placeholder="https://<ip>.sslip.io" />
-        <input id="oracleBrokerToken" class="input" type="password" placeholder="GPU Broker Bearer Token" />
+        <div style="display:flex; gap:6px; align-items:center;">
+          <input id="oracleBrokerToken" class="input" type="password" placeholder="GPU Broker Bearer Token" />
+          <button id="toggleOracleTokenBtn" type="button" class="btn-sm" title="Tokeni göster/gizle">👁️</button>
+        </div>
         <input id="colabNotebookUrl" class="input" type="text" placeholder="Colab Pro Notebook URL" />
         <label style="display:flex; align-items:center; justify-content:space-between; font-size:11px; color:#94a3b8;">
           <span>Kuyrukta iş varsa Colab'ı otomatik aç</span>
           <input id="autoWakeColabCheck" type="checkbox" checked style="width:15px; height:15px; accent-color:#0284c7;" />
         </label>
-        <button id="saveOracleGpuBtn" class="btn-sm" style="width:100%;">Kaydet &amp; Test Et</button>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
+          <button id="saveOracleGpuBtn" class="btn-sm" style="width:100%;">Kaydet &amp; Test Et</button>
+          <button id="wakeColabNowBtn" class="btn-sm" style="width:100%; background:#0c4a6e; color:#bae6fd; border-color:rgba(56,189,248,0.35);">🚀 Colab'ı Uyandır</button>
+        </div>
+        <div id="oracleGpuMsg" style="font-size:11px; line-height:1.4; display:none; padding:6px 8px; border-radius:6px; word-break:break-word;"></div>
       </div>
     </details>
 

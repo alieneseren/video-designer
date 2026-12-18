@@ -128,20 +128,44 @@ async function ensureColabWorkerAwake(forceOpen = false) {
 
     const existingTabs = await chrome.tabs.query({ url: "https://colab.research.google.com/*" });
     const baseNotebook = notebookUrl.split("#")[0];
-    if (existingTabs.some((t) => (t.url || "").startsWith(baseNotebook))) {
-      return { woke: false, reason: "tab_already_open" };
-    }
+    const openTab = existingTabs.find((t) => (t.url || "").startsWith(baseNotebook));
 
     const now = Date.now();
     if (!forceOpen && cfg.lastColabWakeAt && now - cfg.lastColabWakeAt < 180_000) {
-      return { woke: false, reason: "throttled" };
+      return { woke: false, reason: openTab ? "tab_already_open_throttled" : "throttled" };
     }
 
     await chrome.storage.local.set({ lastColabWakeAt: now });
     const wakeUrl = `${baseNotebook}#yt_studio_autostart=1`;
+
+    if (openTab) {
+      await chrome.tabs.update(openTab.id, { active: true });
+      let sent = await new Promise((resolve) => {
+        chrome.tabs.sendMessage(openTab.id, { type: "TRIGGER_COLAB_RUN_ALL" }, (resp) => {
+          resolve(!chrome.runtime.lastError && Boolean(resp?.ok));
+        });
+      });
+      if (!sent && chrome.scripting?.executeScript) {
+        await chrome.scripting.executeScript({
+          target: { tabId: openTab.id },
+          files: ["colab_autostart.js"],
+        }).catch(() => {});
+        sent = await new Promise((resolve) => {
+          chrome.tabs.sendMessage(openTab.id, { type: "TRIGGER_COLAB_RUN_ALL" }, (resp) => {
+            resolve(!chrome.runtime.lastError && Boolean(resp?.ok));
+          });
+        });
+      }
+      if (!sent) {
+        await chrome.tabs.update(openTab.id, { url: wakeUrl, active: true });
+      }
+      console.log("[YT-OTO] ⚡ Açık Colab Pro sekmesine Run All sinyali gönderildi.");
+      return { woke: true, mode: "existing_tab" };
+    }
+
     await chrome.tabs.create({ url: wakeUrl, active: false });
     console.log("[YT-OTO] ⚡ Kuyrukta iş algılandı; Colab Pro Worker otomatik uyandırıldı.");
-    return { woke: true };
+    return { woke: true, mode: "new_tab" };
   } catch (err) {
     return { woke: false, reason: err.message };
   }

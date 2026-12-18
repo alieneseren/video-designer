@@ -59,20 +59,23 @@ def detect_gpu_info() -> Dict[str, Any]:
     return {"gpu_name": "CPU (No GPU detected)", "vram_gb": 0.0, "cycles_backend": "NONE"}
 
 
-def build_colab_blender_compat_bootstrap(cycles_backend: str = "OPTIX") -> str:
-    """Return a Blender 5.0 compatibility + automatic Cycles GPU injection wrapper script."""
+def build_colab_blender_compat_bootstrap(cycles_backend: str = "OPTIX", max_samples: int = 28) -> str:
+    """Return a Blender 5.0 compatibility + fast Cycles OptiX GPU + denoiser wrapper script."""
     backend_literal = json.dumps(cycles_backend or "OPTIX")
+    max_samples_int = max(8, int(max_samples or 28))
     return f"""import json
 import os
 import sys
 from pathlib import Path
 
 _REQUESTED_BACKEND = {backend_literal}
+_MAX_CYCLES_SAMPLES = {max_samples_int}
 
 
 def _enable_cycles_gpu(scene):
     if _REQUESTED_BACKEND in ("NONE", "CPU", ""):
         return
+    optix_ok = False
     try:
         import bpy
         prefs = bpy.context.preferences.addons.get("cycles")
@@ -91,15 +94,57 @@ def _enable_cycles_gpu(scene):
                             dev.use = True
                             activated = True
                     if activated:
+                        if backend == "OPTIX":
+                            optix_ok = True
                         break
                 except Exception:
                     continue
-        if scene is not None and getattr(scene, "cycles", None):
-            scene.cycles.device = "GPU"
+        if scene is not None:
             try:
-                scene.cycles.use_denoising = True
+                scene.render.use_persistent_data = True
             except Exception:
                 pass
+            if getattr(scene, "cycles", None):
+                scene.cycles.device = "GPU"
+                try:
+                    scene.cycles.use_denoising = True
+                except Exception:
+                    pass
+                if optix_ok:
+                    try:
+                        scene.cycles.denoiser = "OPTIX"
+                    except Exception:
+                        pass
+                else:
+                    try:
+                        scene.cycles.denoiser = "OPENIMAGEDENOISE"
+                    except Exception:
+                        pass
+                try:
+                    if hasattr(scene.cycles, "denoising_use_gpu"):
+                        scene.cycles.denoising_use_gpu = True
+                except Exception:
+                    pass
+                if _MAX_CYCLES_SAMPLES > 0:
+                    try:
+                        cur_samples = int(getattr(scene.cycles, "samples", _MAX_CYCLES_SAMPLES) or _MAX_CYCLES_SAMPLES)
+                        if cur_samples > _MAX_CYCLES_SAMPLES:
+                            scene.cycles.samples = _MAX_CYCLES_SAMPLES
+                    except Exception:
+                        pass
+                try:
+                    scene.cycles.use_adaptive_sampling = True
+                    cur_th = float(getattr(scene.cycles, "adaptive_threshold", 0.02) or 0.02)
+                    if cur_th < 0.05:
+                        scene.cycles.adaptive_threshold = 0.05
+                except Exception:
+                    pass
+                try:
+                    cur_tb = int(getattr(scene.cycles, "transparent_max_bounces", 8) or 8)
+                    if cur_tb > 6:
+                        scene.cycles.transparent_max_bounces = 6
+                except Exception:
+                    pass
     except Exception:
         pass
 
@@ -346,12 +391,99 @@ def run_voxcpm2_cuda_stage(
             sys.modules["torch"].cuda.empty_cache()
 
 
+def _parse_blender_frame_line(line: str) -> Optional[int]:
+    """Extract frame number from Blender stdout lines such as 'Fra:145 Mem:...'."""
+    m = re.match(r"^\s*Fra:(\d+)\b", str(line or ""))
+    return int(m.group(1)) if m else None
+
+
+def _run_blender_streaming(
+    cmd: List[str],
+    cwd: Path,
+    env: Dict[str, str],
+    total_frames_hint: int,
+    report_progress: Callable[[int, str], None],
+    label: str = "Blender GPU",
+    timeout: int = 3600,
+) -> None:
+    """Run Blender with live frame progress streaming and ETA reporting."""
+    proc = subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    )
+    tail_lines: List[str] = []
+    start_t = time.monotonic()
+    last_push_t = 0.0
+    total_frames = max(1, int(total_frames_hint or 1))
+    last_frame = 0
+    first_frame_t: Optional[float] = None
+    first_frame_num = 1
+
+    try:
+        assert proc.stdout is not None
+        for raw_line in proc.stdout:
+            line = raw_line.rstrip("\r\n")
+            if line:
+                tail_lines.append(line)
+                if len(tail_lines) > 40:
+                    tail_lines.pop(0)
+
+            if "frames=" in line:
+                m_tot = re.search(r"frames=(\d+)", line)
+                if m_tot:
+                    total_frames = max(1, int(m_tot.group(1)))
+                    print(f"[{label}] Toplam {total_frames} kare render başlıyor...", flush=True)
+
+            frame_num = _parse_blender_frame_line(line)
+            now = time.monotonic()
+            if (now - start_t) > timeout:
+                proc.kill()
+                raise RuntimeError(f"Blender render {timeout} sn zaman aşımını aştı.")
+
+            if frame_num is not None and frame_num != last_frame:
+                last_frame = frame_num
+                if first_frame_t is None:
+                    first_frame_t = now
+                    first_frame_num = frame_num
+                frac = min(1.0, max(0.0, frame_num / float(total_frames)))
+                pct = 30 + int(frac * 56)
+                eta_str = ""
+                done_since_first = frame_num - first_frame_num
+                if first_frame_t is not None and done_since_first >= 3:
+                    rate = done_since_first / max(0.1, now - first_frame_t)
+                    rem_sec = max(0.0, (total_frames - frame_num) / max(0.01, rate))
+                    eta_str = f" · Kalan ~{rem_sec / 60.0:.1f} dk"
+                msg = f"{label}: Kare {frame_num}/{total_frames} (%{int(frac * 100)}){eta_str}"
+                if (now - last_push_t) >= 4.0 or frame_num == total_frames:
+                    last_push_t = now
+                    print(msg, flush=True)
+                    report_progress(pct, msg)
+
+        rc = proc.wait(timeout=30)
+        if rc != 0:
+            raise RuntimeError("\n".join(tail_lines[-25:]) or f"Blender exit code {rc}")
+    except BaseException:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except Exception:
+                proc.kill()
+        raise
+
+
 def execute_blender_job(
     work_dir: Path,
     job: Dict[str, Any],
     blender_bin: str,
     cycles_backend: str,
     report_progress: Callable[[int, str], None],
+    max_cycles_samples: int = 28,
 ) -> Path:
     """Execute Blender 5.0 project on Colab Pro GPU and produce a muxed final.mp4."""
     spec = _discover_blender_inputs(work_dir)
@@ -361,6 +493,12 @@ def execute_blender_job(
     frames_dir.mkdir(parents=True, exist_ok=True)
     mp4_target = out_dir / "final.mp4"
     tl_str = str(spec["timeline_path"]) if spec["timeline_path"] else ""
+    scenes = (spec.get("timeline") or {}).get("scenes") or []
+    est_frames = sum(
+        max(15, int(round(float(s.get("durationSec") or s.get("durationInSeconds") or 6.0) * spec["fps"])))
+        for s in scenes
+        if isinstance(s, dict)
+    ) or (30 * spec["fps"])
 
     env = os.environ.copy()
     env.update(
@@ -381,22 +519,30 @@ def execute_blender_job(
     wrapper_dir = Path(tempfile.mkdtemp(prefix="colab_blender_wrap_"))
     try:
         wrapper = wrapper_dir / "_colab_blender_exec.py"
-        wrapper.write_text(build_colab_blender_compat_bootstrap(cycles_backend), encoding="utf-8")
+        wrapper.write_text(
+            build_colab_blender_compat_bootstrap(cycles_backend, max_samples=max_cycles_samples),
+            encoding="utf-8",
+        )
 
         scripts = spec["scripts"]
         blend_file = spec["blend_file"]
         blend_abs = str((work_dir / blend_file).resolve()) if blend_file else None
 
         if not scripts and blend_abs:
-            report_progress(45, f"Colab GPU Blender sahnesi render ediliyor ({blend_file})...")
+            report_progress(35, f"Colab GPU Blender sahnesi render ediliyor ({blend_file})...")
             cmd = [
                 blender_bin, "--background", blend_abs,
                 "--render-output", str(frames_dir / "frame_####"),
                 "--render-format", "PNG", "--render-anim",
             ]
-            res = subprocess.run(cmd, cwd=work_dir, env=env, capture_output=True, text=True, timeout=3600, check=False)
-            if res.returncode != 0:
-                raise RuntimeError((res.stderr or res.stdout)[-3000:])
+            _run_blender_streaming(
+                cmd,
+                cwd=work_dir,
+                env=env,
+                total_frames_hint=est_frames,
+                report_progress=report_progress,
+                label=f"Colab GPU ({cycles_backend})",
+            )
         else:
             if not scripts:
                 raise RuntimeError("Projede çalıştırılacak Blender betiği veya .blend dosyası bulunamadı.")
@@ -404,7 +550,7 @@ def execute_blender_job(
                 script_abs = (work_dir / rel).resolve()
                 report_progress(
                     30 + int((idx - 1) * 55 / max(1, len(scripts))),
-                    f"Colab GPU ({cycles_backend}) Blender çalıştırılıyor ({idx}/{len(scripts)}): {Path(rel).name}",
+                    f"Colab GPU ({cycles_backend}, ≤{max_cycles_samples} sample) Blender çalıştırılıyor ({idx}/{len(scripts)}): {Path(rel).name}",
                 )
                 cmd = [blender_bin, "--background"]
                 if blend_abs:
@@ -421,9 +567,14 @@ def execute_blender_job(
                     "--width", str(spec["width"]),
                     "--height", str(spec["height"]),
                 ])
-                res = subprocess.run(cmd, cwd=work_dir, env=env, capture_output=True, text=True, timeout=3600, check=False)
-                if res.returncode != 0:
-                    raise RuntimeError((res.stderr or res.stdout)[-3000:])
+                _run_blender_streaming(
+                    cmd,
+                    cwd=work_dir,
+                    env=env,
+                    total_frames_hint=est_frames,
+                    report_progress=report_progress,
+                    label=f"Colab GPU ({cycles_backend})",
+                )
     finally:
         shutil.rmtree(wrapper_dir, ignore_errors=True)
 
@@ -502,6 +653,7 @@ def run_worker_loop(
     poll_interval_sec: float = 5.0,
     enable_voxcpm2: bool = False,
     auto_shutdown: bool = True,
+    max_cycles_samples: int = 28,
     max_cycles: Optional[int] = None,
     shutdown_fn: Optional[Callable[[], None]] = None,
     job_executor_fn: Optional[Callable[[Path, Dict[str, Any], Callable[[int, str], None]], Path]] = None,
@@ -598,6 +750,7 @@ def run_worker_loop(
                             blender_bin=blender_bin,
                             cycles_backend=gpu["cycles_backend"],
                             report_progress=report_progress,
+                            max_cycles_samples=max_cycles_samples,
                         )
 
                     report_progress(96, "final.mp4 Oracle Broker'a yükleniyor...")

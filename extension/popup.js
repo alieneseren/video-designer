@@ -752,10 +752,38 @@ chrome.storage.local.get(["apiUrl", "kidsOption", "autoDate", "startDate", "visi
   // Oracle GPU Broker & Colab Pro ayarları
   const obUrlIn = document.getElementById("oracleBrokerUrl");
   const obTokIn = document.getElementById("oracleBrokerToken");
+  const toggleObTokBtn = document.getElementById("toggleOracleTokenBtn");
   const colabUrlIn = document.getElementById("colabNotebookUrl");
+
+  if (toggleObTokBtn && obTokIn) {
+    toggleObTokBtn.addEventListener("click", () => {
+      obTokIn.type = obTokIn.type === "password" ? "text" : "password";
+    });
+  }
   const autoWakeChk = document.getElementById("autoWakeColabCheck");
   const obBadge = document.getElementById("oracleGpuBadge");
   const saveObBtn = document.getElementById("saveOracleGpuBtn");
+  const wakeColabBtn = document.getElementById("wakeColabNowBtn");
+  const obMsgBox = document.getElementById("oracleGpuMsg");
+
+  function showOracleMsg(text, ok) {
+    if (!obMsgBox) return;
+    obMsgBox.style.display = "block";
+    obMsgBox.textContent = text;
+    if (ok === true) {
+      obMsgBox.style.background = "rgba(16,185,129,0.14)";
+      obMsgBox.style.color = "#34d399";
+      obMsgBox.style.border = "1px solid rgba(16,185,129,0.3)";
+    } else if (ok === false) {
+      obMsgBox.style.background = "rgba(239,68,68,0.14)";
+      obMsgBox.style.color = "#f87171";
+      obMsgBox.style.border = "1px solid rgba(239,68,68,0.3)";
+    } else {
+      obMsgBox.style.background = "rgba(56,189,248,0.12)";
+      obMsgBox.style.color = "#38bdf8";
+      obMsgBox.style.border = "1px solid rgba(56,189,248,0.28)";
+    }
+  }
 
   chrome.storage.local.get(
     ["oracleBrokerUrl", "oracleBrokerToken", "colabNotebookUrl", "autoWakeColab"],
@@ -765,18 +793,42 @@ chrome.storage.local.get(["apiUrl", "kidsOption", "autoDate", "startDate", "visi
       if (colabUrlIn && cfg.colabNotebookUrl) colabUrlIn.value = cfg.colabNotebookUrl;
       if (autoWakeChk && cfg.autoWakeColab !== undefined) autoWakeChk.checked = Boolean(cfg.autoWakeColab);
       if (obBadge && cfg.oracleBrokerUrl && cfg.oracleBrokerToken) {
-        obBadge.textContent = "Hazır";
-        obBadge.style.color = "#34d399";
+        obBadge.textContent = "Kayıtlı";
+        obBadge.style.color = "#38bdf8";
       }
     }
   );
 
+  function normalizeBrokerInputs() {
+    let url = (obUrlIn?.value || "").trim().replace(/\/$/, "");
+    if (url && !/^https?:\/\//i.test(url)) url = `https://${url}`;
+    const token = (obTokIn?.value || "").replace(/[\s"']/g, "").trim();
+    const colabUrl = (colabUrlIn?.value || "").trim();
+    const autoWake = Boolean(autoWakeChk?.checked);
+    if (obUrlIn && url) obUrlIn.value = url;
+    if (obTokIn && token) obTokIn.value = token;
+    return { url, token, colabUrl, autoWake };
+  }
+
   if (saveObBtn) {
     saveObBtn.addEventListener("click", async () => {
-      const url = (obUrlIn?.value || "").trim().replace(/\/$/, "");
-      const token = (obTokIn?.value || "").trim();
-      const colabUrl = (colabUrlIn?.value || "").trim();
-      const autoWake = Boolean(autoWakeChk?.checked);
+      const { url, token, colabUrl, autoWake } = normalizeBrokerInputs();
+      if (token.startsWith("http://") || token.startsWith("https://")) {
+        if (obBadge) {
+          obBadge.textContent = "Token Hatalı";
+          obBadge.style.color = "#f87171";
+        }
+        showOracleMsg("Token kutusuna URL yapıştırılmış — 64 karakterlik token'ı yapıştırın.", false);
+        return;
+      }
+      if (/[^\x20-\x7E]/.test(token)) {
+        if (obBadge) {
+          obBadge.textContent = "Geçersiz Karakter";
+          obBadge.style.color = "#f87171";
+        }
+        showOracleMsg("Token kutusunda Türkçe/özel karakter var (eski yazı kalmış olabilir). Kutuyu Cmd+A → Backspace ile temizleyip yeniden yapıştırın.", false);
+        return;
+      }
       await chrome.storage.local.set({
         oracleBrokerUrl: url,
         oracleBrokerToken: token,
@@ -785,24 +837,20 @@ chrome.storage.local.get(["apiUrl", "kidsOption", "autoDate", "startDate", "visi
       });
       if (!url || !token) {
         if (obBadge) obBadge.textContent = "Eksik bilgi";
-        showStatus("Oracle GPU Broker URL ve Token girin.", "error");
+        showOracleMsg("Oracle GPU Broker URL ve Token alanlarını doldurun.", false);
         return;
       }
       saveObBtn.disabled = true;
       saveObBtn.textContent = "Test ediliyor...";
+      showOracleMsg("Oracle GPU Broker bağlantısı test ediliyor...", null);
       try {
-        try {
-          const originPattern = new URL(url).origin + "/*";
-          if (chrome.permissions?.request) {
-            await chrome.permissions.request({ origins: [originPattern] }).catch(() => false);
-          }
-        } catch (_) {}
         const res = await fetch(`${url}/api/gpu-broker/health`, {
           headers: { Authorization: `Bearer ${token}` },
+          cache: "no-store",
         });
         const data = await res.json().catch(() => ({}));
         if (res.status === 401) {
-          throw new Error("Token geçersiz (401) — Colab linkini kopyaladığınız için pano değişmiş olabilir; token'ı yeniden kopyalayıp yapıştırın.");
+          throw new Error("Token geçersiz (401) — 64 karakterlik token'ı yeniden kopyalayıp yapıştırın.");
         }
         if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
         const diskGb = (Number(data.free_disk_mb || 0) / 1024).toFixed(1);
@@ -813,16 +861,46 @@ chrome.storage.local.get(["apiUrl", "kidsOption", "autoDate", "startDate", "visi
           obBadge.textContent = gpuLabel;
           obBadge.style.color = data.worker_online ? "#34d399" : "#fbbf24";
         }
-        showStatus(`Oracle Broker bağlı · Kuyruk: ${data.queued_count} · Disk: ${diskGb} GB`, "success");
+        showOracleMsg(`✅ Bağlandı · Kuyruk: ${data.queued_count} · Disk: ${diskGb} GB`, true);
       } catch (err) {
         if (obBadge) {
           obBadge.textContent = "Hata";
           obBadge.style.color = "#f87171";
         }
-        showStatus(`Oracle Broker hatası: ${err.message}`, "error");
+        showOracleMsg(`❌ ${err.message}`, false);
       } finally {
         saveObBtn.disabled = false;
         saveObBtn.textContent = "Kaydet & Test Et";
+      }
+    });
+  }
+
+  if (wakeColabBtn) {
+    wakeColabBtn.addEventListener("click", async () => {
+      const { url, token, colabUrl, autoWake } = normalizeBrokerInputs();
+      await chrome.storage.local.set({
+        oracleBrokerUrl: url,
+        oracleBrokerToken: token,
+        colabNotebookUrl: colabUrl,
+        autoWakeColab: autoWake,
+      });
+      if (!colabUrl) {
+        showOracleMsg("Önce Colab Pro Notebook URL alanını doldurun.", false);
+        return;
+      }
+      wakeColabBtn.disabled = true;
+      showOracleMsg("Colab Pro sekmesi açılıp otomatik çalıştırılıyor...", null);
+      try {
+        const res = await chrome.runtime.sendMessage({ type: "ENSURE_COLAB_WORKER_AWAKE", forceOpen: true });
+        if (res?.woke) {
+          showOracleMsg("🚀 Colab Pro sekmesi açıldı ve Run All tetiklendi!", true);
+        } else {
+          showOracleMsg(`Bilgi: ${res?.reason || "Colab zaten açık veya ayar eksik."}`, null);
+        }
+      } catch (err) {
+        showOracleMsg(`❌ ${err.message}`, false);
+      } finally {
+        wakeColabBtn.disabled = false;
       }
     });
   }
