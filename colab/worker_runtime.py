@@ -116,16 +116,11 @@ def _enable_cycles_gpu(scene):
                     scene.cycles.use_denoising = True
                 except Exception:
                     pass
-                if optix_ok:
-                    try:
-                        scene.cycles.denoiser = "OPTIX"
-                    except Exception:
-                        pass
-                else:
-                    try:
-                        scene.cycles.denoiser = "OPENIMAGEDENOISE"
-                    except Exception:
-                        pass
+                # Colab containers lack the external OptiX denoiser library; use bundled GPU OIDN
+                try:
+                    scene.cycles.denoiser = "OPENIMAGEDENOISE"
+                except Exception:
+                    pass
                 try:
                     if hasattr(scene.cycles, "denoising_use_gpu"):
                         scene.cycles.denoising_use_gpu = True
