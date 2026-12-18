@@ -68,6 +68,7 @@ export default function StickmanFolderStudio() {
   const [seriesTitle, setSeriesTitle] = useState("");
   const [showAllVoicesMap, setShowAllVoicesMap] = useState({});
   const [skillCopied, setSkillCopied] = useState(false);
+  const [gpuBrokerStatus, setGpuBrokerStatus] = useState(null);
 
   const loadSeriesList = async (chId = channelId) => {
     try {
@@ -85,6 +86,19 @@ export default function StickmanFolderStudio() {
   useEffect(() => {
     loadSeriesList(channelId);
   }, [channelId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/gpu-broker/status")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data) setGpuBrokerStatus(data);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -114,8 +128,11 @@ export default function StickmanFolderStudio() {
   const applyInspectedData = (data) => {
     setProject(data);
     if (data.project_dir) setProjectDir(data.project_dir);
-    if (data.render_engine === "blender" || data.render_engine === "blender_remotion") {
-      setRenderTarget("local");
+    const nextIsBlender = data.render_engine === "blender" || data.render_engine === "blender_remotion";
+    if (nextIsBlender) {
+      setRenderTarget((prev) => (prev === "vps" ? "local" : prev));
+    } else {
+      setRenderTarget((prev) => (prev === "colab_gpu" ? "vps" : prev));
     }
     setTitle(clampYoutubeTitle(data.metadata?.title || data.project_name));
     setDescription(data.metadata?.description || "");
@@ -668,10 +685,19 @@ export default function StickmanFolderStudio() {
                 <option value="fr">Français</option>
               </select>
               <label htmlFor="stickman-render-target" style={{ fontSize: 13, color: "var(--text-secondary)" }}>Üretim ortamı</label>
-              <select id="stickman-render-target" className="form-input" value={renderTarget} onChange={(event) => setRenderTarget(event.target.value)} disabled={rendering} style={{ width: 225 }}>
+              <select id="stickman-render-target" className="form-input" value={renderTarget} onChange={(event) => setRenderTarget(event.target.value)} disabled={rendering} style={{ width: 255 }}>
                 <option value="local">Lokal (Mac)</option>
+                <option value="colab_gpu" disabled={!isBlender || !gpuBrokerStatus?.configured}>
+                  {!isBlender
+                    ? "Colab Pro GPU (Yalnızca Blender)"
+                    : !gpuBrokerStatus?.configured
+                    ? "Colab Pro GPU (Ayar Gerekli)"
+                    : gpuBrokerStatus?.health?.worker_online
+                    ? `⚡ Colab Pro GPU (${gpuBrokerStatus.health.online_workers?.[0]?.gpu_name || "Aktif"})`
+                    : "⚡ Colab Pro GPU (Oracle Kuyruk)"}
+                </option>
                 <option value="vps" disabled={isBlender}>
-                  {isBlender ? "VPS Sunucusu (Blender desteklemez)" : "VPS Sunucusu (Oracle Cloud)"}
+                  {isBlender ? "VPS CPU (Blender desteklemez)" : "VPS Sunucusu (Oracle Cloud)"}
                 </option>
               </select>
               <button
@@ -682,7 +708,7 @@ export default function StickmanFolderStudio() {
                   !channelId ||
                   (!isSeason && !title.trim()) ||
                   (project.speakers.length > 0 && (!availableClones.length || project.speakers.some((speaker) => !voiceMap[speaker.name]))) ||
-                  (isBlender && project.blender_info && !project.blender_info.blender_available)
+                  (isBlender && renderTarget === "local" && project.blender_info && !project.blender_info.blender_available)
                 }
               >
                 {rendering ? <Loader2 size={16} className="spin" /> : <Play size={16} />}
@@ -701,6 +727,13 @@ export default function StickmanFolderStudio() {
             {renderTarget === "vps" && (
               <div style={{ color: "var(--accent-primary)", fontSize: 12, marginTop: 10 }}>
                 Klon sesler Mac&apos;te sentezlenir; Remotion video derlemesi Oracle Cloud VPS&apos;te (<code>nice 19</code>) yapılıp <code>final.mp4</code> otomatik olarak Mac&apos;e indirilir.
+              </div>
+            )}
+            {renderTarget === "colab_gpu" && (
+              <div style={{ color: "#38bdf8", fontSize: 12, marginTop: 10 }}>
+                {gpuBrokerStatus?.health?.worker_online
+                  ? `🟢 Colab Pro aktif (${gpuBrokerStatus.health.online_workers?.[0]?.gpu_name || "GPU"}). Sesler Mac'te hazırlanır, Blender 5.0 render Colab GPU'da yapılıp Mac'e indirilir.`
+                  : "🟡 Kuyruk Oracle'a bırakılır; Colab Pro notebook açıldığında iş çekilir ve kuyruk bitince GPU kendini otomatik kapatır."}
               </div>
             )}
             {project.speakers.length > 0 && !availableClones.length && (

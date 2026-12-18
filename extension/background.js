@@ -98,17 +98,70 @@ async function reportInstagramScheduleResult(scheduleId, success, error = "", un
   }
 }
 
+async function ensureColabWorkerAwake(forceOpen = false) {
+  const cfg = await chrome.storage.local.get([
+    "oracleBrokerUrl",
+    "oracleBrokerToken",
+    "colabNotebookUrl",
+    "autoWakeColab",
+    "lastColabWakeAt",
+  ]);
+  const brokerUrl = String(cfg.oracleBrokerUrl || "").trim().replace(/\/$/, "");
+  const token = String(cfg.oracleBrokerToken || "").trim();
+  const notebookUrl = String(cfg.colabNotebookUrl || "").trim();
+  if (!brokerUrl || !token || !notebookUrl || cfg.autoWakeColab === false) {
+    return { woke: false, reason: "config_missing_or_disabled" };
+  }
+
+  try {
+    const res = await fetch(`${brokerUrl}/api/gpu-broker/health`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) return { woke: false, reason: `http_${res.status}` };
+    const health = await res.json();
+    if (!forceOpen && Number(health.queued_count || 0) <= 0) {
+      return { woke: false, reason: "queue_empty" };
+    }
+    if (health.worker_online) {
+      return { woke: false, reason: "worker_already_online" };
+    }
+
+    const existingTabs = await chrome.tabs.query({ url: "https://colab.research.google.com/*" });
+    const baseNotebook = notebookUrl.split("#")[0];
+    if (existingTabs.some((t) => (t.url || "").startsWith(baseNotebook))) {
+      return { woke: false, reason: "tab_already_open" };
+    }
+
+    const now = Date.now();
+    if (!forceOpen && cfg.lastColabWakeAt && now - cfg.lastColabWakeAt < 180_000) {
+      return { woke: false, reason: "throttled" };
+    }
+
+    await chrome.storage.local.set({ lastColabWakeAt: now });
+    const wakeUrl = `${baseNotebook}#yt_studio_autostart=1`;
+    await chrome.tabs.create({ url: wakeUrl, active: false });
+    console.log("[YT-OTO] ⚡ Kuyrukta iş algılandı; Colab Pro Worker otomatik uyandırıldı.");
+    return { woke: true };
+  } catch (err) {
+    return { woke: false, reason: err.message };
+  }
+}
+
 chrome.alarms.onAlarm.addListener(alarm => {
   if (alarm.name === "instagram-schedule-poll") pollDueInstagramSchedule();
+  if (alarm.name === "colab-queue-watch") ensureColabWorkerAwake(false);
 });
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.alarms.create("instagram-schedule-poll", { periodInMinutes: 1 });
+  chrome.alarms.create("colab-queue-watch", { periodInMinutes: 1 });
 });
 
 chrome.runtime.onStartup.addListener(() => {
   chrome.alarms.create("instagram-schedule-poll", { periodInMinutes: 1 });
+  chrome.alarms.create("colab-queue-watch", { periodInMinutes: 1 });
   pollDueInstagramSchedule();
+  ensureColabWorkerAwake(false);
 });
 
 // Popup veya Content Script'ten gelen mesajları dinle
@@ -123,6 +176,74 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         item: zipItem ? { filename: zipItem.filename, url: zipItem.url, endTime: zipItem.endTime || "" } : null
       });
     });
+    return true;
+  }
+
+  if (msg.type === "ENSURE_COLAB_WORKER_AWAKE") {
+    ensureColabWorkerAwake(Boolean(msg.forceOpen)).then((res) => sendResponse(res));
+    return true;
+  }
+
+  if (msg.type === "BROKER_FETCH") {
+    (async () => {
+      try {
+        const cfg = await chrome.storage.local.get(["oracleBrokerUrl", "oracleBrokerToken"]);
+        const base = String(cfg.oracleBrokerUrl || "").trim().replace(/\/$/, "");
+        const token = String(cfg.oracleBrokerToken || "").trim();
+        if (!base || !token) throw new Error("Oracle GPU Broker URL/Token ayarlı değil.");
+        const targetUrl = msg.url && /^https?:\/\//i.test(msg.url) ? msg.url : `${base}${msg.path || ""}`;
+        const opts = Object.assign({}, msg.options || {});
+        opts.headers = Object.assign({}, opts.headers || {}, { Authorization: `Bearer ${token}` });
+        if (opts.body && !opts.headers["Content-Type"]) {
+          opts.headers["Content-Type"] = "application/json";
+        }
+        const res = await fetch(targetUrl, opts);
+        const text = await res.text();
+        let data = null;
+        try { data = JSON.parse(text); } catch (_) { data = text; }
+        if (!res.ok) {
+          sendResponse({ ok: false, error: data?.detail || `HTTP ${res.status}: ${text.slice(0, 200)}` });
+          return;
+        }
+        sendResponse({ ok: true, data });
+      } catch (err) {
+        sendResponse({ ok: false, error: err.message });
+      }
+    })();
+    return true;
+  }
+
+  if (msg.type === "BROKER_UPLOAD_ZIP") {
+    (async () => {
+      try {
+        const cfg = await chrome.storage.local.get(["oracleBrokerUrl", "oracleBrokerToken"]);
+        const base = String(cfg.oracleBrokerUrl || "").trim().replace(/\/$/, "");
+        const token = String(cfg.oracleBrokerToken || "").trim();
+        if (!base || !token) throw new Error("Oracle GPU Broker URL/Token ayarlı değil.");
+        const b64 = String(msg.base64 || "").split(",").pop() || "";
+        const binStr = atob(b64);
+        const bytes = new Uint8Array(binStr.length);
+        for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+        const fd = new FormData();
+        fd.append("file", new Blob([bytes], { type: "application/zip" }), msg.filename || "gemini_project.zip");
+        fd.append("meta", JSON.stringify(msg.meta || {}));
+        const res = await fetch(`${base}/api/gpu-broker/jobs`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}` },
+          body: fd,
+        });
+        const text = await res.text();
+        let data = null;
+        try { data = JSON.parse(text); } catch (_) { data = text; }
+        if (!res.ok) {
+          sendResponse({ ok: false, error: data?.detail || `HTTP ${res.status}: ${text.slice(0, 200)}` });
+          return;
+        }
+        sendResponse({ ok: true, data });
+      } catch (err) {
+        sendResponse({ ok: false, error: err.message });
+      }
+    })();
     return true;
   }
 

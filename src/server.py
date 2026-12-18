@@ -4852,10 +4852,12 @@ def render_stickman_folder(payload: StickmanFolderRenderPayload, background_task
         blender_spec = None
 
     eff_target = (payload.render_target or "local").strip().lower()
-    if eff_target not in ("local", "vps"):
-        raise HTTPException(status_code=400, detail="Geçersiz üretim ortamı seçildi (local veya vps olmalıdır).")
+    if eff_target not in ("local", "vps", "colab_gpu"):
+        raise HTTPException(status_code=400, detail="Geçersiz üretim ortamı seçildi (local, vps veya colab_gpu olmalıdır).")
     if blender_spec is not None and eff_target == "vps":
-        raise HTTPException(status_code=400, detail="Blender 3D projeleri yalnızca Lokal (Mac) ortamında render edilebilir.")
+        raise HTTPException(status_code=400, detail="Blender 3D projeleri VPS CPU yerine Lokal (Mac) veya Colab Pro GPU üzerinde render edilmelidir.")
+    if eff_target == "colab_gpu" and blender_spec is None:
+        raise HTTPException(status_code=400, detail="Colab Pro GPU hedefi yalnızca Blender 3D / Blender+Remotion projeleri içindir; saf Remotion için VPS seçin.")
 
     if not payload.voice_map:
         allow_silent_blender = False
@@ -7342,6 +7344,157 @@ def sync_all_from_server():
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+class GpuBrokerConfigPayload(BaseModel):
+    gpu_broker_url: str = ""
+    gpu_broker_token: str = ""
+    colab_notebook_url: str = ""
+
+
+@app.get("/api/gpu-broker/status")
+def get_gpu_broker_status():
+    """Oracle GPU Broker & Colab Pro Worker durumunu döner."""
+    from src.gpu_broker_client import GpuBrokerClient
+
+    client = GpuBrokerClient()
+    colab_url = str(settings_mgr.get("colab_notebook_url", "") or "").strip()
+    if not client.is_configured():
+        return {
+            "configured": False,
+            "url": client.base_url,
+            "colab_notebook_url": colab_url,
+            "reachable": False,
+            "health": None,
+            "error": "GPU Broker URL veya Token ayarlı değil.",
+        }
+    try:
+        health = client.health()
+        return {
+            "configured": True,
+            "url": client.base_url,
+            "colab_notebook_url": colab_url,
+            "reachable": True,
+            "health": health,
+            "error": "",
+        }
+    except Exception as exc:
+        return {
+            "configured": True,
+            "url": client.base_url,
+            "colab_notebook_url": colab_url,
+            "reachable": False,
+            "health": None,
+            "error": str(exc),
+        }
+
+
+@app.post("/api/gpu-broker/config")
+def save_gpu_broker_config(payload: GpuBrokerConfigPayload):
+    """GPU Broker URL, şifreli Token ve Colab Pro Notebook URL ayarlarını kaydeder."""
+    updates = {
+        "gpu_broker_url": payload.gpu_broker_url.strip().rstrip("/"),
+        "colab_notebook_url": payload.colab_notebook_url.strip(),
+    }
+    if payload.gpu_broker_token.strip():
+        updates["gpu_broker_token"] = payload.gpu_broker_token.strip()
+    settings_mgr.update(updates)
+    return {"success": True, "message": "Oracle GPU Broker & Colab ayarları kaydedildi."}
+
+
+@app.get("/api/gpu-broker/jobs")
+def list_gpu_broker_jobs(status: Optional[str] = None):
+    """Oracle GPU Broker üzerindeki iş kuyruğunu listeler."""
+    from src.gpu_broker_client import GpuBrokerClient
+
+    client = GpuBrokerClient()
+    if not client.is_configured():
+        return {"configured": False, "jobs": [], "queue_state": None}
+    try:
+        data = client.list_jobs(status=status)
+        return {"configured": True, **data}
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@app.post("/api/gpu-broker/sync-completed")
+def sync_completed_gpu_broker_jobs():
+    """Colab Pro'da tamamlanan işleri Mac 'yuklenecek' klasörüne indirir ve Oracle'dan temizler."""
+    from src.gpu_broker_client import GpuBrokerClient
+    from src.stickman_engine.remotion_folder_studio import _allocate_yuklenecek_dir, _write_upload_sidecars
+
+    client = GpuBrokerClient()
+    if not client.is_configured():
+        raise HTTPException(status_code=400, detail="GPU Broker yapılandırılmamış.")
+
+    data = client.list_jobs(status="completed")
+    jobs = data.get("jobs") or []
+    ch_mgr = ChannelManager()
+    synced = []
+    for job in jobs:
+        job_id = job["job_id"]
+        ch_id = str(job.get("channel_id") or "").strip() or "default"
+        title = str(job.get("title") or job_id).strip()
+        meta = job.get("meta") or {}
+        out_dir = _allocate_yuklenecek_dir(ch_id, title)
+        video_path = out_dir / "final.mp4"
+        client.download_result(job_id, video_path)
+        try:
+            subprocess.run(
+                ["ffmpeg", "-y", "-ss", "1.0", "-i", str(video_path), "-vframes", "1", "-q:v", "2", str(out_dir / "thumbnail.jpg")],
+                capture_output=True, timeout=20, check=False,
+            )
+        except Exception:
+            pass
+        ch_info = ch_mgr.get_channel(ch_id) or {"channel_id": ch_id, "name": ch_id}
+        _write_upload_sidecars(
+            output_dir=out_dir,
+            channel_id=ch_id,
+            channel_info=ch_info,
+            title=title,
+            description=str(meta.get("description") or ""),
+            tags=list(meta.get("tags") or []),
+            language=str(meta.get("language") or "tr"),
+            composition_id="ColabBlender3D",
+            fps=30,
+            video_path=video_path,
+            missing_sfx=[],
+        )
+        client.ack_synced(job_id)
+        synced.append({"job_id": job_id, "channel_id": ch_id, "title": title, "video_path": str(video_path)})
+
+    return {
+        "success": True,
+        "count": len(synced),
+        "synced": synced,
+        "message": f"{len(synced)} adet Colab GPU videosu Mac'e indirildi ve Oracle'dan silindi.",
+    }
+
+
+@app.post("/api/gpu-broker/sync-voices")
+def sync_voices_to_gpu_broker():
+    """Tüm temiz klon seslerin 14 sn voxcpm_ref.wav referanslarını Oracle Broker'a yükler."""
+    from src.gpu_broker_client import GpuBrokerClient
+    from src.voxcpm2_generator import prepare_reference_wav
+    from src.voice_clone_manager import BANNED_CLONE_IDS, BLOCKED_COPYRIGHT_CLONE_IDS, CLONES_DIR, _read_registry
+
+    client = GpuBrokerClient()
+    if not client.is_configured():
+        raise HTTPException(status_code=400, detail="GPU Broker yapılandırılmamış.")
+
+    registry = _read_registry()
+    uploaded = []
+    for cid, entry in registry.items():
+        if cid in BANNED_CLONE_IDS or cid in BLOCKED_COPYRIGHT_CLONE_IDS:
+            continue
+        ref_src = entry.get("ref_wav") or entry.get("sample_path") or entry.get("pt_path") or str(CLONES_DIR / cid / "voice.wav")
+        try:
+            ref_wav = prepare_reference_wav(ref_src, clone_dir=CLONES_DIR / cid)
+            client.upload_voice_ref(cid, ref_wav, name=entry.get("name") or cid)
+            uploaded.append(cid)
+        except Exception:
+            continue
+    return {"success": True, "count": len(uploaded), "clone_ids": uploaded}
 
 
 class ApplyVoiceClonePayload(BaseModel):

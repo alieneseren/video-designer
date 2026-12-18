@@ -40,6 +40,10 @@ export default function AutomationPage({ channels = [], groups = [], onNavigateS
   const [downloadMessage, setDownloadMessage] = useState(null);
   const [autoYoutubeUpload, setAutoYoutubeUpload] = useState(false);
   const [researchingKey, setResearchingKey] = useState(null);
+  const [gpuBroker, setGpuBroker] = useState(null);
+  const [showGpuConfig, setShowGpuConfig] = useState(false);
+  const [gpuForm, setGpuForm] = useState({ gpu_broker_url: "", gpu_broker_token: "", colab_notebook_url: "" });
+  const [gpuActionBusy, setGpuActionBusy] = useState(false);
 
   const handleResearchPlan = async (p) => {
     const matId = p.material_id || p.id;
@@ -70,10 +74,11 @@ export default function AutomationPage({ channels = [], groups = [], onNavigateS
   // Verileri çek
   const fetchData = useCallback(async () => {
     try {
-      const [resPlans, resQueue, resVideos] = await Promise.all([
+      const [resPlans, resQueue, resVideos, resGpu] = await Promise.all([
         fetch("/api/automation/unproduced-plans"),
         fetch("/api/automation/queue-status"),
-        fetch("/api/automation/server-videos")
+        fetch("/api/automation/server-videos"),
+        fetch("/api/gpu-broker/status").catch(() => null),
       ]);
 
       if (resPlans.ok) {
@@ -88,12 +93,70 @@ export default function AutomationPage({ channels = [], groups = [], onNavigateS
         const dVideos = await resVideos.json();
         setServerVideos(dVideos.videos || []);
       }
+      if (resGpu && resGpu.ok) {
+        const dGpu = await resGpu.json();
+        setGpuBroker(dGpu);
+        setGpuForm((prev) => ({
+          gpu_broker_url: prev.gpu_broker_url || dGpu.url || "",
+          gpu_broker_token: prev.gpu_broker_token,
+          colab_notebook_url: prev.colab_notebook_url || dGpu.colab_notebook_url || "",
+        }));
+      }
     } catch (err) {
       console.error("Otomasyon verileri alınamadı:", err);
     } finally {
       setLoading(false);
     }
   }, []);
+
+  const handleSaveGpuConfig = async () => {
+    setGpuActionBusy(true);
+    try {
+      const res = await fetch("/api/gpu-broker/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(gpuForm),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Ayarlar kaydedilemedi");
+      setDownloadMessage({ type: "success", text: data.message || "Colab GPU Broker ayarları kaydedildi." });
+      setShowGpuConfig(false);
+      await fetchData();
+    } catch (err) {
+      alert("Hata: " + err.message);
+    } finally {
+      setGpuActionBusy(false);
+    }
+  };
+
+  const handleSyncGpuCompleted = async () => {
+    setGpuActionBusy(true);
+    try {
+      const res = await fetch("/api/gpu-broker/sync-completed", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Senkronizasyon başarısız");
+      setDownloadMessage({ type: "success", text: data.message });
+      await fetchData();
+    } catch (err) {
+      alert("Hata: " + err.message);
+    } finally {
+      setGpuActionBusy(false);
+    }
+  };
+
+  const handleSyncVoicesToBroker = async () => {
+    setGpuActionBusy(true);
+    try {
+      const res = await fetch("/api/gpu-broker/sync-voices", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Ses senkronizasyonu başarısız");
+      setDownloadMessage({ type: "success", text: `${data.count || 0} klon ses referansı Oracle GPU Broker'a eşitlendi.` });
+    } catch (err) {
+      alert("Hata: " + err.message);
+    } finally {
+      setGpuActionBusy(false);
+    }
+  };
 
   useEffect(() => {
     fetchData();
@@ -527,6 +590,98 @@ export default function AutomationPage({ channels = [], groups = [], onNavigateS
           </button>
         </div>
       )}
+
+      {/* ── COLAB PRO GPU BROKER KARTI ── */}
+      <div
+        className="card"
+        style={{
+          borderRadius: 16,
+          padding: 18,
+          marginBottom: 20,
+          background: "linear-gradient(135deg, rgba(15, 23, 42, 0.9) 0%, rgba(14, 116, 144, 0.16) 100%)",
+          border: "1px solid rgba(56, 189, 248, 0.25)",
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <Cpu size={20} color="#38bdf8" />
+            <div>
+              <div style={{ fontSize: 15, fontWeight: 700, color: "#f8fafc", display: "flex", alignItems: "center", gap: 8 }}>
+                <span>Colab Pro GPU Kuyruğu (Oracle Broker)</span>
+                <span style={{
+                  fontSize: 11,
+                  padding: "2px 8px",
+                  borderRadius: 999,
+                  background: gpuBroker?.health?.worker_online ? "rgba(16,185,129,0.2)" : gpuBroker?.reachable ? "rgba(245,158,11,0.2)" : "rgba(100,116,139,0.2)",
+                  color: gpuBroker?.health?.worker_online ? "#34d399" : gpuBroker?.reachable ? "#fbbf24" : "#94a3b8",
+                }}>
+                  {gpuBroker?.health?.worker_online
+                    ? `🟢 ${gpuBroker.health.online_workers?.[0]?.gpu_name || "GPU Aktif"}`
+                    : gpuBroker?.reachable
+                    ? "🟡 Hazır (Colab Bekleniyor)"
+                    : gpuBroker?.configured
+                    ? "🔴 Broker Ulaşılamıyor"
+                    : "⚙️ Yapılandırılmadı"}
+                </span>
+              </div>
+              <div style={{ fontSize: 12, color: "#94a3b8", marginTop: 3 }}>
+                {gpuBroker?.health
+                  ? `Kuyruk: ${gpuBroker.health.queued_count} · Çalışan: ${gpuBroker.health.running_count} · Bekleyen Çıktı: ${gpuBroker.health.completed_unsynced_count} · Oracle Boş Disk: ${(gpuBroker.health.free_disk_mb / 1024).toFixed(1)} GB`
+                  : (gpuBroker?.error || "Oracle GPU Broker adresini ve token'ını tanımlayın.")}
+              </div>
+            </div>
+          </div>
+
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <button
+              className="btn btn-sm btn-primary"
+              disabled={gpuActionBusy || !gpuBroker?.reachable}
+              onClick={handleSyncGpuCompleted}
+              style={{ display: "inline-flex", alignItems: "center", gap: 5 }}
+            >
+              <Download size={13} />
+              Tamamlananları Mac'e İndir ({gpuBroker?.health?.completed_unsynced_count || 0})
+            </button>
+            <button
+              className="btn btn-sm btn-ghost"
+              disabled={gpuActionBusy || !gpuBroker?.reachable}
+              onClick={handleSyncVoicesToBroker}
+            >
+              Ses Referanslarını Eşitle
+            </button>
+            <button className="btn btn-sm btn-ghost" onClick={() => setShowGpuConfig((v) => !v)}>
+              {showGpuConfig ? "Ayarları Gizle" : "Ayarlar"}
+            </button>
+          </div>
+        </div>
+
+        {showGpuConfig && (
+          <div style={{ marginTop: 14, paddingTop: 14, borderTop: "1px solid rgba(255,255,255,0.08)", display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 10 }}>
+            <input
+              className="form-input"
+              placeholder="Oracle Broker URL (ör. https://...sslip.io)"
+              value={gpuForm.gpu_broker_url}
+              onChange={(e) => setGpuForm((p) => ({ ...p, gpu_broker_url: e.target.value }))}
+            />
+            <input
+              className="form-input"
+              type="password"
+              placeholder="Bearer Token (değiştirmek için girin)"
+              value={gpuForm.gpu_broker_token}
+              onChange={(e) => setGpuForm((p) => ({ ...p, gpu_broker_token: e.target.value }))}
+            />
+            <input
+              className="form-input"
+              placeholder="Colab Pro Notebook URL"
+              value={gpuForm.colab_notebook_url}
+              onChange={(e) => setGpuForm((p) => ({ ...p, colab_notebook_url: e.target.value }))}
+            />
+            <button className="btn btn-primary" disabled={gpuActionBusy} onClick={handleSaveGpuConfig}>
+              Kaydet
+            </button>
+          </div>
+        )}
+      </div>
 
       {/* ── CANLI ÜRETİM & BULUT KUYRUK MONİTÖRÜ ── */}
       <div

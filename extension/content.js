@@ -16310,6 +16310,7 @@ async function openGeminiCodeVideoModal() {
               <label style="font-size:10px; font-weight:700; color:#94a3b8; text-transform:uppercase;">🖥️ Render Ortamı</label>
               <select id="code-skill-render-target" style="background:#1e293b; border:1px solid #334155; color:#f8fafc; padding:7px 8px; border-radius:8px; font-size:12px; outline:none; font-weight:700; cursor:pointer;">
                 <option value="local">💻 Yerel Mac (Lokal)</option>
+                <option value="colab_gpu">⚡ Colab Pro GPU (Oracle)</option>
                 <option value="vps">☁️ Oracle Cloud (VPS)</option>
               </select>
             </div>
@@ -20283,12 +20284,85 @@ function applyInspectedSkillProject(inspected) {
   showCodeVideoStatus(`✅ Proje hazır (${inspected.speakers?.length || 0} karakter). Sesleri kontrol edip Üret'e basın.`, 60);
 }
 
+function brokerFetchFromBackground(path, options = {}) {
+  return new Promise((resolve) => {
+    chrome.runtime.sendMessage({ type: "BROKER_FETCH", path, options }, (res) => {
+      if (chrome.runtime.lastError) resolve({ ok: false, error: chrome.runtime.lastError.message });
+      else resolve(res);
+    });
+  });
+}
+
+async function pollBrokerJobUntilDone(jobId) {
+  for (let i = 0; i < 600; i++) {
+    await new Promise((r) => setTimeout(r, 4000));
+    const res = await brokerFetchFromBackground(`/api/gpu-broker/jobs/${encodeURIComponent(jobId)}`, { method: "GET" });
+    if (!res?.ok || !res.data) continue;
+    const j = res.data;
+    const pct = Math.max(10, Math.min(99, Number(j.progress || 0)));
+    showCodeVideoStatus(`⚡ [Colab Pro GPU] ${j.message || j.status} (${pct}%)`, pct);
+    if (j.status === "completed" || j.status === "synced") {
+      showCodeVideoStatus("✅ Colab Pro GPU üretimi tamamlandı! Mac açıldığında otomatik 'yuklenecek' klasörüne indirilecek.", 100);
+      return j;
+    }
+    if (j.status === "failed" || j.status === "cancelled") {
+      throw new Error(j.last_error || j.message || "Colab GPU render başarısız oldu.");
+    }
+  }
+  throw new Error("Colab GPU render zaman aşımına uğradı.");
+}
+
+async function handleDirectOracleCommandFallback(ctx, renderTarget) {
+  const inlineFiles = extractInlineBundleFromLastTurn();
+  const oracleCfg = await chrome.storage.local.get(["oracleBrokerUrl", "oracleBrokerToken"]);
+  if (!oracleCfg?.oracleBrokerUrl || !oracleCfg?.oracleBrokerToken) {
+    return false;
+  }
+  if (!inlineFiles && !ctx.topic) {
+    return false;
+  }
+  showCodeVideoStatus("☁️ Yerel Mac kapalı; komut doğrudan Oracle GPU Broker'a gönderiliyor...", 20);
+  const res = await brokerFetchFromBackground("/api/gpu-broker/jobs/from-command", {
+    method: "POST",
+    body: JSON.stringify({
+      files: inlineFiles || null,
+      command: inlineFiles ? "" : ctx.topic,
+      meta: {
+        job_type: renderTarget === "vps" ? "remotion_cpu" : "blender_3d",
+        channel_id: ctx.channelId || "default",
+        title: (document.getElementById("code-skill-title-input")?.value || "").trim() || ctx.topic || "Gemini Video",
+        language: ctx.targetLangCode || "tr",
+        tts_mode: "colab_voxcpm2",
+        blender_engine: "auto",
+        source: "gemini_extension",
+      },
+    }),
+  });
+  if (!res?.ok || !res.data?.job_id) {
+    throw new Error(res?.error || "Oracle GPU Broker'a iş gönderilemedi.");
+  }
+  chrome.runtime.sendMessage({ type: "ENSURE_COLAB_WORKER_AWAKE", forceOpen: true }, () => {
+    void chrome.runtime.lastError;
+  });
+  await pollBrokerJobUntilDone(res.data.job_id);
+  return true;
+}
+
 async function handleStartSkillFolderRender() {
+  const renderTarget = document.getElementById("code-skill-render-target")?.value || "local";
+  const ctx = getCodeVideoFormContext();
+
   if (!skillStudioInspectedProject) {
+    try {
+      const handledDirect = await handleDirectOracleCommandFallback(ctx, renderTarget);
+      if (handledDirect) return;
+    } catch (err) {
+      showCodeVideoStatus("❌ Oracle doğrudan gönderim hatası: " + err.message, 0, true, err.message);
+      return;
+    }
     showCodeVideoStatus("⚠️ Önce bir Gemini .ZIP veya JSON paketi yakalayın.", 0, true);
     return;
   }
-  const ctx = getCodeVideoFormContext();
   if (ctx.isStandalone) {
     showCodeVideoStatus("⚠️ Klasörden Video üretimi için yukarıdan gerçek bir hedef kanal seçin.", 0, true);
     return;
@@ -20304,7 +20378,6 @@ async function handleStartSkillFolderRender() {
     return;
   }
 
-  const renderTarget = document.getElementById("code-skill-render-target")?.value || "local";
   const saveSeries = Boolean(document.getElementById("code-skill-is-series-checkbox")?.checked);
   const seriesTitle = (document.getElementById("code-skill-series-title-input")?.value || "").trim();
   const seriesSlug = skillStudioInspectedProject.series?.series_slug || "";
@@ -20317,7 +20390,13 @@ async function handleStartSkillFolderRender() {
 
   try {
     const apiUrl = await getApiUrl();
-    showCodeVideoStatus(`🎬 ${renderTarget === "vps" ? "VPS Sunucuda" : "Yerel Mac'te"} seslendirme + Remotion derleme başlatılıyor...`, 10);
+    const targetLabel =
+      renderTarget === "colab_gpu"
+        ? "Colab Pro GPU'da (Oracle Kuyruk)"
+        : renderTarget === "vps"
+        ? "VPS Sunucuda"
+        : "Yerel Mac'te";
+    showCodeVideoStatus(`🎬 ${targetLabel} seslendirme + üretim başlatılıyor...`, 10);
     const res = await fetchFromBackground(`${apiUrl}/api/stickman-folder/render`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -20339,6 +20418,11 @@ async function handleStartSkillFolderRender() {
     });
     if (!res?.ok || !res.data?.exec_id) {
       throw new Error(res?.error || "Render başlatılamadı.");
+    }
+    if (renderTarget === "colab_gpu") {
+      chrome.runtime.sendMessage({ type: "ENSURE_COLAB_WORKER_AWAKE", forceOpen: false }, () => {
+        void chrome.runtime.lastError;
+      });
     }
     if (saveSeries) {
       await loadChannelSeriesCastsForExtension().catch(() => null);

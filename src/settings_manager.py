@@ -23,6 +23,7 @@ SENSITIVE_FIELDS = {
     "instagram_access_token",
     "remote_worker_host",
     "remote_worker_key_path",
+    "gpu_broker_token",
 }
 
 DEFAULT_SETTINGS = {
@@ -40,6 +41,9 @@ DEFAULT_SETTINGS = {
     "remote_worker_user": "ubuntu",
     "remote_worker_key_path": "",
     "ssh_strict_host_key_checking": "accept-new",
+    "gpu_broker_url": "",
+    "gpu_broker_token": "",
+    "colab_notebook_url": "",
     "ai_provider": "claude",          # claude | gemini | ollama | lmstudio
     "ai_model": "",                    # Boş = provider varsayılanı
     "ollama_url": "http://localhost:11434",

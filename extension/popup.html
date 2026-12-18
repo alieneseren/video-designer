@@ -183,6 +183,24 @@
       </div>
     </div>
 
+    <!-- Oracle GPU Broker & Colab Pro -->
+    <details class="card-panel" id="oracleColabPanel">
+      <summary style="cursor:pointer; font-size:11px; font-weight:700; color:#38bdf8; list-style:none; display:flex; align-items:center; justify-content:space-between;">
+        <span>⚡ Oracle GPU Broker &amp; Colab Pro</span>
+        <span id="oracleGpuBadge" style="font-size:10px; color:#94a3b8;">Ayarlı değil</span>
+      </summary>
+      <div style="display:flex; flex-direction:column; gap:7px; margin-top:8px;">
+        <input id="oracleBrokerUrl" class="input" type="text" placeholder="https://<ip>.sslip.io" />
+        <input id="oracleBrokerToken" class="input" type="password" placeholder="GPU Broker Bearer Token" />
+        <input id="colabNotebookUrl" class="input" type="text" placeholder="Colab Pro Notebook URL" />
+        <label style="display:flex; align-items:center; justify-content:space-between; font-size:11px; color:#94a3b8;">
+          <span>Kuyrukta iş varsa Colab'ı otomatik aç</span>
+          <input id="autoWakeColabCheck" type="checkbox" checked style="width:15px; height:15px; accent-color:#0284c7;" />
+        </label>
+        <button id="saveOracleGpuBtn" class="btn-sm" style="width:100%;">Kaydet &amp; Test Et</button>
+      </div>
+    </details>
+
     <hr />
 
     <!-- Planlama Ayarları -->

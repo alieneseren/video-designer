@@ -748,6 +748,84 @@ chrome.storage.local.get(["apiUrl", "kidsOption", "autoDate", "startDate", "visi
       }
     });
   }
+
+  // Oracle GPU Broker & Colab Pro ayarları
+  const obUrlIn = document.getElementById("oracleBrokerUrl");
+  const obTokIn = document.getElementById("oracleBrokerToken");
+  const colabUrlIn = document.getElementById("colabNotebookUrl");
+  const autoWakeChk = document.getElementById("autoWakeColabCheck");
+  const obBadge = document.getElementById("oracleGpuBadge");
+  const saveObBtn = document.getElementById("saveOracleGpuBtn");
+
+  chrome.storage.local.get(
+    ["oracleBrokerUrl", "oracleBrokerToken", "colabNotebookUrl", "autoWakeColab"],
+    (cfg) => {
+      if (obUrlIn && cfg.oracleBrokerUrl) obUrlIn.value = cfg.oracleBrokerUrl;
+      if (obTokIn && cfg.oracleBrokerToken) obTokIn.value = cfg.oracleBrokerToken;
+      if (colabUrlIn && cfg.colabNotebookUrl) colabUrlIn.value = cfg.colabNotebookUrl;
+      if (autoWakeChk && cfg.autoWakeColab !== undefined) autoWakeChk.checked = Boolean(cfg.autoWakeColab);
+      if (obBadge && cfg.oracleBrokerUrl && cfg.oracleBrokerToken) {
+        obBadge.textContent = "Hazır";
+        obBadge.style.color = "#34d399";
+      }
+    }
+  );
+
+  if (saveObBtn) {
+    saveObBtn.addEventListener("click", async () => {
+      const url = (obUrlIn?.value || "").trim().replace(/\/$/, "");
+      const token = (obTokIn?.value || "").trim();
+      const colabUrl = (colabUrlIn?.value || "").trim();
+      const autoWake = Boolean(autoWakeChk?.checked);
+      await chrome.storage.local.set({
+        oracleBrokerUrl: url,
+        oracleBrokerToken: token,
+        colabNotebookUrl: colabUrl,
+        autoWakeColab: autoWake,
+      });
+      if (!url || !token) {
+        if (obBadge) obBadge.textContent = "Eksik bilgi";
+        showStatus("Oracle GPU Broker URL ve Token girin.", "error");
+        return;
+      }
+      saveObBtn.disabled = true;
+      saveObBtn.textContent = "Test ediliyor...";
+      try {
+        try {
+          const originPattern = new URL(url).origin + "/*";
+          if (chrome.permissions?.request) {
+            await chrome.permissions.request({ origins: [originPattern] }).catch(() => false);
+          }
+        } catch (_) {}
+        const res = await fetch(`${url}/api/gpu-broker/health`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 401) {
+          throw new Error("Token geçersiz (401) — Colab linkini kopyaladığınız için pano değişmiş olabilir; token'ı yeniden kopyalayıp yapıştırın.");
+        }
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+        const diskGb = (Number(data.free_disk_mb || 0) / 1024).toFixed(1);
+        const gpuLabel = data.worker_online
+          ? `🟢 ${data.online_workers?.[0]?.gpu_name || "Colab GPU"}`
+          : `🟡 Hazır (${diskGb} GB)`;
+        if (obBadge) {
+          obBadge.textContent = gpuLabel;
+          obBadge.style.color = data.worker_online ? "#34d399" : "#fbbf24";
+        }
+        showStatus(`Oracle Broker bağlı · Kuyruk: ${data.queued_count} · Disk: ${diskGb} GB`, "success");
+      } catch (err) {
+        if (obBadge) {
+          obBadge.textContent = "Hata";
+          obBadge.style.color = "#f87171";
+        }
+        showStatus(`Oracle Broker hatası: ${err.message}`, "error");
+      } finally {
+        saveObBtn.disabled = false;
+        saveObBtn.textContent = "Kaydet & Test Et";
+      }
+    });
+  }
 });
 
 const syncServerBtn = document.getElementById("syncServerBtn");

@@ -21,8 +21,15 @@
     "http://127.0.0.1/*",
     "http://127.0.0.1:*/*",
     "https://gemini.google.com/*",
+    "https://colab.research.google.com/*",
+    "https://*.sslip.io/*",
+    "https://*.duckdns.org/*",
     "https://perchance.org/*",
     "https://*.perchance.org/*"
+  ],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://*/*"
   ],
   "action": {
     "default_popup": "popup.html",
@@ -49,6 +56,14 @@
       "js": ["content.js"],
       "run_at": "document_idle",
       "all_frames": true
+    },
+    {
+      "matches": [
+        "https://colab.research.google.com/*"
+      ],
+      "js": ["colab_autostart.js"],
+      "run_at": "document_idle",
+      "all_frames": false
     }
   ],
   "background": {

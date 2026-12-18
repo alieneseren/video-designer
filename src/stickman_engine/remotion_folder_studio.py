@@ -67,7 +67,7 @@ MAX_ZIP_FILES = 1000
 MAX_ZIP_UNCOMPRESSED_BYTES = 150 * 1024 * 1024
 MAX_TIMELINE_BYTES = 2 * 1024 * 1024
 MAX_SCENES = 100
-VALID_RENDER_TARGETS = {"local", "vps"}
+VALID_RENDER_TARGETS = {"local", "vps", "colab_gpu"}
 SUPPORTED_LANGUAGES = {
     "ar", "da", "de", "el", "en", "es", "fi", "fr", "he", "hi", "it",
     "ja", "ko", "nl", "no", "pl", "pt", "ru", "sv", "tr", "zh",
@@ -1231,6 +1231,92 @@ def _render_remotion_on_vps(
             pass
 
 
+def _render_blender_on_colab_gpu(
+    working_dir: Path,
+    blender_spec: dict[str, Any],
+    output_mp4: Path,
+    timeline: dict[str, Any],
+    channel_id: str,
+    title: str,
+    description: str = "",
+    tags: list[str] | None = None,
+    language: str = "tr",
+    progress=None,
+    broker_client=None,
+) -> None:
+    """Package Blender working_dir into a ZIP, dispatch to Oracle GPU Broker for Colab Pro, and download final.mp4."""
+    if broker_client is None:
+        try:
+            from src.gpu_broker_client import GpuBrokerClient
+        except ImportError:
+            from gpu_broker_client import GpuBrokerClient
+        broker_client = GpuBrokerClient()
+
+    if not broker_client.is_configured():
+        raise RuntimeError("Colab Pro GPU (Oracle Broker) bağlantısı henüz yapılandırılmamış.")
+
+    with tempfile.NamedTemporaryFile(prefix="colab_gpu_pkg_", suffix=".zip", delete=False) as tf:
+        zip_path = Path(tf.name)
+
+    try:
+        if progress:
+            progress(45, "Klon sesler hazır. Proje paketi Colab Pro GPU kuyruğuna yükleniyor...")
+
+        import zipfile as _zipfile
+        with _zipfile.ZipFile(zip_path, "w", compression=_zipfile.ZIP_DEFLATED) as zf:
+            for item in working_dir.rglob("*"):
+                if not item.is_file():
+                    continue
+                rel = item.relative_to(working_dir)
+                if "node_modules" in rel.parts or "__pycache__" in rel.parts or ".git" in rel.parts:
+                    continue
+                zf.write(item, arcname=rel.as_posix())
+
+        meta = {
+            "job_type": "blender_remotion" if blender_spec.get("mode") == "hybrid" else "blender_3d",
+            "channel_id": channel_id or "default",
+            "title": title or working_dir.name,
+            "description": description or "",
+            "tags": list(tags or []),
+            "language": language or "tr",
+            "tts_mode": "pre_synthesized",
+            "blender_engine": "auto",
+            "source": "mac_dashboard",
+        }
+        submitted = broker_client.submit_zip_job(zip_path, meta)
+        job_id = submitted["job_id"]
+        if progress:
+            worker_msg = "Colab GPU Worker aktif, iş alınıyor..." if submitted.get("worker_online") else "Oracle kuyruğuna eklendi (Colab Pro uyanması bekleniyor)..."
+            progress(50, worker_msg)
+
+        deadline = time.monotonic() + 3600.0
+        while time.monotonic() < deadline:
+            job = broker_client.get_job(job_id)
+            st = str(job.get("status") or "")
+            if st == "completed":
+                if progress:
+                    progress(95, "Colab GPU render tamamlandı, video Mac'e indiriliyor...")
+                output_mp4.parent.mkdir(parents=True, exist_ok=True)
+                broker_client.download_result(job_id, output_mp4)
+                if not output_mp4.is_file() or output_mp4.stat().st_size < 2000:
+                    raise RuntimeError("Colab GPU çıktı dosyası (final.mp4) boş veya eksik.")
+                try:
+                    broker_client.ack_synced(job_id)
+                except Exception:
+                    pass
+                return
+            if st in ("failed", "cancelled"):
+                raise RuntimeError(job.get("last_error") or job.get("message") or f"Colab GPU render başarısız ({st}).")
+            if progress:
+                pct = max(50, min(94, 50 + int(int(job.get("progress") or 0) * 0.44)))
+                progress(pct, job.get("message") or "Colab GPU üzerinde işleniyor...")
+            time.sleep(3.5)
+
+        raise RuntimeError(f"Colab GPU render zaman aşımına uğradı ({job_id}).")
+    finally:
+        zip_path.unlink(missing_ok=True)
+
+
 def _render_single_project(
     project_dir: str,
     voice_map: dict[str, str],
@@ -1244,7 +1330,7 @@ def _render_single_project(
 ) -> dict[str, Any]:
     render_target = (render_target or "local").strip().lower()
     if render_target not in VALID_RENDER_TARGETS:
-        raise ValueError("Geçersiz üretim ortamı seçildi (local veya vps olmalıdır).")
+        raise ValueError("Geçersiz üretim ortamı seçildi (local, vps veya colab_gpu olmalıdır).")
     root, timeline, composition_id = _load_project(project_dir)
     blender_spec = detect_blender_spec(root)
     is_standalone_blender = blender_spec is not None and blender_spec["mode"] == "standalone"
@@ -1390,7 +1476,21 @@ def _render_single_project(
                 except Exception as bgm_exc:
                     print(f"[RemotionFolderStudio] Adaptive BGM uyarısı: {bgm_exc}")
             video_path = output_dir / "final.mp4"
-            if is_standalone_blender and blender_spec is not None:
+            if render_target == "colab_gpu" and blender_spec is not None:
+                output_dir.mkdir(parents=True, exist_ok=True)
+                _render_blender_on_colab_gpu(
+                    working_dir=working_dir,
+                    blender_spec=blender_spec,
+                    output_mp4=video_path,
+                    timeline=timeline,
+                    channel_id=channel_id,
+                    title=title,
+                    description=description,
+                    tags=tags,
+                    language=language,
+                    progress=progress,
+                )
+            elif is_standalone_blender and blender_spec is not None:
                 output_dir.mkdir(parents=True, exist_ok=True)
                 render_standalone_blender(
                     working_dir,
@@ -1543,7 +1643,7 @@ def render_season(
 ) -> dict[str, Any]:
     render_target = (render_target or "local").strip().lower()
     if render_target not in VALID_RENDER_TARGETS:
-        raise ValueError("Geçersiz üretim ortamı seçildi (local veya vps olmalıdır).")
+        raise ValueError("Geçersiz üretim ortamı seçildi (local, vps veya colab_gpu olmalıdır).")
     season_root = _resolve_base_dir(season_dir)
     if not isinstance(voice_map, dict):
         raise ValueError("Konuşmacı-klon eşlemesi geçersiz.")
@@ -1707,7 +1807,7 @@ def render_project(
 ) -> dict[str, Any]:
     render_target = (render_target or "local").strip().lower()
     if render_target not in VALID_RENDER_TARGETS:
-        raise ValueError("Geçersiz üretim ortamı seçildi (local veya vps olmalıdır).")
+        raise ValueError("Geçersiz üretim ortamı seçildi (local, vps veya colab_gpu olmalıdır).")
     try:
         base = _resolve_base_dir(project_dir)
     except ValueError:
