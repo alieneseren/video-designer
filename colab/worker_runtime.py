@@ -59,10 +59,15 @@ def detect_gpu_info() -> Dict[str, Any]:
     return {"gpu_name": "CPU (No GPU detected)", "vram_gb": 0.0, "cycles_backend": "NONE"}
 
 
-def build_colab_blender_compat_bootstrap(cycles_backend: str = "OPTIX", max_samples: int = 28) -> str:
-    """Return a Blender 5.0 compatibility + fast Cycles OptiX GPU + denoiser wrapper script."""
+def build_colab_blender_compat_bootstrap(
+    cycles_backend: str = "OPTIX",
+    max_samples: int = 28,
+    engine_override: str = "auto",
+) -> str:
+    """Return a Blender 5.0 compatibility + persistent render_init/render_post hook script."""
     backend_literal = json.dumps(cycles_backend or "OPTIX")
     max_samples_int = max(8, int(max_samples or 28))
+    engine_override_literal = json.dumps((engine_override or "auto").strip())
     return f"""import json
 import os
 import sys
@@ -70,6 +75,7 @@ from pathlib import Path
 
 _REQUESTED_BACKEND = {backend_literal}
 _MAX_CYCLES_SAMPLES = {max_samples_int}
+_ENGINE_OVERRIDE = {engine_override_literal}
 
 
 def _enable_cycles_gpu(scene):
@@ -152,6 +158,7 @@ def _enable_cycles_gpu(scene):
 def _install_blender5_compat_shims():
     try:
         import bpy
+        from bpy.app.handlers import persistent
     except Exception:
         return
 
@@ -178,31 +185,47 @@ def _install_blender5_compat_shims():
         orig_prop = ImgSettingsType.bl_rna.properties.get("file_format")
         enum_ids = {{item.identifier for item in orig_prop.enum_items}} if orig_prop else set()
         if "FFMPEG" not in enum_ids:
+            os.environ["STUDIO_BLENDER_SHIM_FFMPEG"] = "1"
+
+    @persistent
+    def _on_render_init(scene, depsgraph=None):
+        if scene is None:
+            return
+        eng = str(getattr(scene.render, "engine", ""))
+        if eng == "BLENDER_EEVEE_NEXT":
             try:
-                orig_cls = ImgSettingsType
-                _orig_setattr = getattr(orig_cls, "__setattr__", None)
-                # Keep helper flag on env so outer runner converts PNG sequence to final.mp4
-                os.environ["STUDIO_BLENDER_SHIM_FFMPEG"] = "1"
+                scene.render.engine = "BLENDER_EEVEE"
             except Exception:
                 pass
+        if _ENGINE_OVERRIDE == "BLENDER_EEVEE":
+            try:
+                scene.render.engine = "BLENDER_EEVEE"
+                if hasattr(scene, "eevee") and hasattr(scene.eevee, "taa_render_samples"):
+                    scene.eevee.taa_render_samples = 16
+            except Exception:
+                pass
+        final_eng = str(getattr(scene.render, "engine", ""))
+        if "CYCLES" in final_eng:
+            _enable_cycles_gpu(scene)
+        dev = getattr(getattr(scene, "cycles", None), "device", "N/A") if "CYCLES" in final_eng else "GPU"
+        den = getattr(getattr(scene, "cycles", None), "denoiser", "N/A") if "CYCLES" in final_eng else "N/A"
+        smp = getattr(getattr(scene, "cycles", None), "samples", "N/A") if "CYCLES" in final_eng else getattr(getattr(scene, "eevee", None), "taa_render_samples", "N/A")
+        pers = bool(getattr(scene.render, "use_persistent_data", False))
+        print(
+            f"[COLAB_GPU_ACTIVE] engine={{final_eng}} device={{dev}} denoiser={{den}} samples={{smp}} persistent={{pers}} frames={{scene.frame_start}}..{{scene.frame_end}}",
+            flush=True,
+        )
 
-    try:
-        orig_render = bpy.ops.render.render
-        def _wrapped_render(*args, **kwargs):
-            scene = getattr(bpy.context, "scene", None)
-            if scene is not None:
-                eng = str(getattr(scene.render, "engine", ""))
-                if eng == "BLENDER_EEVEE_NEXT":
-                    try:
-                        scene.render.engine = "BLENDER_EEVEE"
-                    except Exception:
-                        pass
-                if "CYCLES" in str(getattr(scene.render, "engine", "")):
-                    _enable_cycles_gpu(scene)
-            return orig_render(*args, **kwargs)
-        bpy.ops.render.render = _wrapped_render
-    except Exception:
-        pass
+    @persistent
+    def _on_render_post(scene, depsgraph=None):
+        if scene is None:
+            return
+        print(f"STUDIO_FRAME_DONE:{{scene.frame_current}}/{{scene.frame_end}}", flush=True)
+
+    if _on_render_init not in bpy.app.handlers.render_init:
+        bpy.app.handlers.render_init.append(_on_render_init)
+    if _on_render_post not in bpy.app.handlers.render_post:
+        bpy.app.handlers.render_post.append(_on_render_post)
 
 
 def main():
@@ -391,10 +414,25 @@ def run_voxcpm2_cuda_stage(
             sys.modules["torch"].cuda.empty_cache()
 
 
+def _parse_blender_frame_info(line: str) -> tuple[Optional[int], Optional[int]]:
+    """Extract (current_frame, total_frames_or_none) from Blender 4.x & 5.0 stdout lines."""
+    txt = str(line or "")
+    m_done = re.search(r"\bSTUDIO_FRAME_DONE:(\d+)/(\d+)\b", txt)
+    if m_done:
+        return int(m_done.group(1)), int(m_done.group(2))
+    m_saved = re.search(r"Saved:\s*['\"].*?(\d+)\.(?:png|jpg|jpeg|exr|webp)['\"]", txt, re.IGNORECASE)
+    if m_saved:
+        return int(m_saved.group(1)), None
+    m_fra = re.match(r"^\s*Fra:(\d+)\b", txt)
+    if m_fra:
+        return int(m_fra.group(1)), None
+    return None, None
+
+
 def _parse_blender_frame_line(line: str) -> Optional[int]:
-    """Extract frame number from Blender stdout lines such as 'Fra:145 Mem:...'."""
-    m = re.match(r"^\s*Fra:(\d+)\b", str(line or ""))
-    return int(m.group(1)) if m else None
+    """Extract current frame number from Blender 4.x/5.0 stdout lines."""
+    frame_num, _ = _parse_blender_frame_info(line)
+    return frame_num
 
 
 def _run_blender_streaming(
@@ -433,13 +471,19 @@ def _run_blender_streaming(
                 if len(tail_lines) > 40:
                     tail_lines.pop(0)
 
+            if "[COLAB_GPU_ACTIVE]" in line:
+                print(line, flush=True)
+                report_progress(31, line.strip()[:180])
+
             if "frames=" in line:
                 m_tot = re.search(r"frames=(\d+)", line)
                 if m_tot:
                     total_frames = max(1, int(m_tot.group(1)))
                     print(f"[{label}] Toplam {total_frames} kare render başlıyor...", flush=True)
 
-            frame_num = _parse_blender_frame_line(line)
+            frame_num, parsed_total = _parse_blender_frame_info(line)
+            if parsed_total is not None and parsed_total > 0:
+                total_frames = max(1, parsed_total)
             now = time.monotonic()
             if (now - start_t) > timeout:
                 proc.kill()
@@ -484,6 +528,7 @@ def execute_blender_job(
     cycles_backend: str,
     report_progress: Callable[[int, str], None],
     max_cycles_samples: int = 28,
+    engine_override: str = "auto",
 ) -> Path:
     """Execute Blender 5.0 project on Colab Pro GPU and produce a muxed final.mp4."""
     spec = _discover_blender_inputs(work_dir)
@@ -520,7 +565,11 @@ def execute_blender_job(
     try:
         wrapper = wrapper_dir / "_colab_blender_exec.py"
         wrapper.write_text(
-            build_colab_blender_compat_bootstrap(cycles_backend, max_samples=max_cycles_samples),
+            build_colab_blender_compat_bootstrap(
+                cycles_backend,
+                max_samples=max_cycles_samples,
+                engine_override=engine_override,
+            ),
             encoding="utf-8",
         )
 
@@ -654,6 +703,7 @@ def run_worker_loop(
     enable_voxcpm2: bool = False,
     auto_shutdown: bool = True,
     max_cycles_samples: int = 28,
+    engine_override: str = "auto",
     max_cycles: Optional[int] = None,
     shutdown_fn: Optional[Callable[[], None]] = None,
     job_executor_fn: Optional[Callable[[Path, Dict[str, Any], Callable[[int, str], None]], Path]] = None,
@@ -751,6 +801,7 @@ def run_worker_loop(
                             cycles_backend=gpu["cycles_backend"],
                             report_progress=report_progress,
                             max_cycles_samples=max_cycles_samples,
+                            engine_override=engine_override,
                         )
 
                     report_progress(96, "final.mp4 Oracle Broker'a yükleniyor...")

@@ -242,15 +242,21 @@ class TestGpuBrokerAndColabWorker(unittest.TestCase):
         self.assertTrue(dl.content.startswith(b"RIFF"))
 
     def test_colab_compat_bootstrap_injects_cycles_optix_and_blender5_shims(self):
-        code = worker_runtime.build_colab_blender_compat_bootstrap("OPTIX", max_samples=28)
+        code = worker_runtime.build_colab_blender_compat_bootstrap("OPTIX", max_samples=28, engine_override="BLENDER_EEVEE")
+        self.assertIn("render_init", code)
+        self.assertIn("render_post", code)
+        self.assertIn("STUDIO_FRAME_DONE:", code)
+        self.assertIn("[COLAB_GPU_ACTIVE]", code)
         self.assertIn('denoiser = "OPTIX"', code)
         self.assertIn("use_persistent_data = True", code)
         self.assertIn("_MAX_CYCLES_SAMPLES = 28", code)
         self.assertIn('scene.cycles.device = "GPU"', code)
         self.assertIn("compositing_node_group", code)
         self.assertIn("BLENDER_EEVEE", code)
+        self.assertEqual(worker_runtime._parse_blender_frame_info("STUDIO_FRAME_DONE:42/1260"), (42, 1260))
+        self.assertEqual(worker_runtime._parse_blender_frame_info("00:01.20 render | Saved: '/tmp/frame_0007.png'"), (7, None))
         self.assertEqual(worker_runtime._parse_blender_frame_line("Fra:145 Mem:512.00M (Peak 600M)"), 145)
-        self.assertIsNone(worker_runtime._parse_blender_frame_line("Saved: 'frame_0145.png'"))
+        self.assertIsNone(worker_runtime._parse_blender_frame_line("Saved metadata"))
 
     def test_colab_worker_loop_executes_job_and_shuts_down_when_queue_empty(self):
         # Enqueue 1 job first
