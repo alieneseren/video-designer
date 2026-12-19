@@ -28,6 +28,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_PBR_CACHE_DIR = Path(os.environ.get("STUDIO_PBR_CACHE_DIR") or (PROJECT_ROOT / "assets" / "pbr_cache"))
 PBR_KIT_SOURCE = Path(__file__).resolve().parent / "blender_pbr_kit.py"
 CINEMA_KIT_SOURCE = Path(__file__).resolve().parent / "blender_cinema_kit.py"
+VOXEL_KIT_SOURCE = Path(__file__).resolve().parent / "blender_voxel_kit.py"
 POLYHAVEN_FILES_API = "https://api.polyhaven.com/files/{slug}"
 USER_AGENT = "yt-oto-video-pbr/1.0"
 LICENSE_LABEL = "CC0 1.0 (Poly Haven)"
@@ -534,6 +535,17 @@ def ensure_project_cinema_kit(project_dir: Path) -> Path:
     return target
 
 
+def ensure_project_voxel_kit(project_dir: Path) -> Path:
+    """Copy ``blender_voxel_kit.py`` into ``<project_dir>/blender/_studio_voxel_kit.py``."""
+    target_dir = Path(project_dir) / "blender"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target = target_dir / "_studio_voxel_kit.py"
+    src_bytes = VOXEL_KIT_SOURCE.read_bytes()
+    if not target.is_file() or target.read_bytes() != src_bytes:
+        target.write_bytes(src_bytes)
+    return target
+
+
 def prepare_project_pbr_assets(
     project_dir: Path,
     *,
@@ -594,12 +606,15 @@ def prepare_project_pbr_assets(
     default_hdri_entry: dict[str, Any] | None = None
     kit_path: Path | None = None
     cinema_kit_path: Path | None = None
+    voxel_kit_path: Path | None = None
 
     has_blender_dir = (root / "blender").is_dir()
     if has_blender_dir or requested_textures or requested_hdri or requested_models:
         kit_path = ensure_project_pbr_kit(root)
         if CINEMA_KIT_SOURCE.is_file():
             cinema_kit_path = ensure_project_cinema_kit(root)
+        if VOXEL_KIT_SOURCE.is_file():
+            voxel_kit_path = ensure_project_voxel_kit(root)
 
     tex_base = root / "blender" / "textures"
     hdri_base = root / "blender" / "hdri"
@@ -737,6 +752,7 @@ def prepare_project_pbr_assets(
     return {
         "kit_path": kit_path,
         "cinema_kit_path": cinema_kit_path,
+        "voxel_kit_path": voxel_kit_path,
         "index_path": index_path,
         "textures": index_textures,
         "models": index_models,

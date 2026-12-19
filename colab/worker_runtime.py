@@ -521,6 +521,50 @@ def _run_blender_streaming(
         raise
 
 
+def _ensure_blender_binary(blender_bin: str, report_progress: Callable[[int, str], None]) -> str:
+    """Return an executable Blender binary, auto-installing Blender 5.0.1 on Colab if missing."""
+    if blender_bin and Path(blender_bin).is_file():
+        return blender_bin
+    found = shutil.which(blender_bin) if blender_bin else None
+    if found:
+        return found
+    if not Path("/content").is_dir():
+        return blender_bin
+
+    ver = "5.0.1"
+    tar_name = f"blender-{ver}-linux-x64.tar.xz"
+    local_dir = Path(f"/content/blender-{ver}-linux-x64")
+    target_bin = local_dir / "blender"
+    if target_bin.is_file():
+        return str(target_bin)
+
+    report_progress(12, "Blender 5.0.1 Colab ortamına otomatik kuruluyor (~45 sn)...")
+    drive_cache_dir = Path("/content/drive/MyDrive/yt_studio_cache")
+    if not drive_cache_dir.is_dir():
+        try:
+            from google.colab import drive  # type: ignore
+            drive.mount("/content/drive", force_remount=False)
+        except Exception:
+            pass
+    cached_tar = (drive_cache_dir / tar_name) if drive_cache_dir.is_dir() else Path(f"/content/{tar_name}")
+    if not cached_tar.is_file():
+        url = f"https://download.blender.org/release/Blender5.0/{tar_name}"
+        tmp_tar = Path(f"/content/{tar_name}")
+        import urllib.request
+        urllib.request.urlretrieve(url, str(tmp_tar))
+        cached_tar = tmp_tar
+
+    subprocess.run(["tar", "-xf", str(cached_tar), "-C", "/content"], check=True)
+    subprocess.run(["apt-get", "-qq", "update"], check=False)
+    subprocess.run(
+        ["apt-get", "-qq", "install", "-y", "libxi6", "libxxf86vm1", "libxfixes3", "libxrender1", "libgl1", "libegl1", "ffmpeg"],
+        check=False,
+    )
+    if not target_bin.is_file():
+        raise RuntimeError(f"Blender 5.0.1 otomatik kurulum sonrası bulunamadı: {target_bin}")
+    return str(target_bin)
+
+
 def execute_blender_job(
     work_dir: Path,
     job: Dict[str, Any],
@@ -531,6 +575,7 @@ def execute_blender_job(
     engine_override: str = "auto",
 ) -> Path:
     """Execute Blender 5.0 project on Colab Pro GPU and produce a muxed final.mp4."""
+    blender_bin = _ensure_blender_binary(blender_bin, report_progress)
     spec = _discover_blender_inputs(work_dir)
     out_dir = work_dir / "out"
     frames_dir = out_dir / "frames"

@@ -180,6 +180,7 @@ class TestCinemaCore(unittest.TestCase):
             self.assertEqual(res["warnings"], [])
             self.assertTrue((proj / "blender" / "_studio_pbr_kit.py").is_file())
             self.assertTrue((proj / "blender" / "_studio_cinema_kit.py").is_file())
+            self.assertTrue((proj / "blender" / "_studio_voxel_kit.py").is_file())
             idx = json.loads((proj / "blender" / "textures" / "pbr_index.json").read_text(encoding="utf-8"))
             self.assertIn("katana", idx["models"])
             self.assertTrue((proj / idx["models"]["katana"]["gltf"]).is_file())
@@ -187,6 +188,17 @@ class TestCinemaCore(unittest.TestCase):
             # Both local and Colab script discovery must ignore _studio_*.py helpers
             self.assertEqual(detect_blender_spec(proj)["scripts"], ["blender/build_and_render.py"])
             self.assertEqual(_discover_blender_inputs(proj)["scripts"], ["blender/build_and_render.py"])
+
+    def test_ensure_blender_binary_returns_existing_path_without_download(self):
+        from colab.worker_runtime import _ensure_blender_binary
+
+        with tempfile.TemporaryDirectory() as td:
+            fake_bin = Path(td) / "blender"
+            fake_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+            events = []
+            got = _ensure_blender_binary(str(fake_bin), lambda pct, msg: events.append((pct, msg)))
+            self.assertEqual(got, str(fake_bin))
+            self.assertEqual(events, [])
 
 
 if __name__ == "__main__":
