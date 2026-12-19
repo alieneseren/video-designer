@@ -884,9 +884,13 @@ def assemble_wan_shorts_video(
 
 
 def _ensure_wan_dependencies(report_progress: Callable[[int, str], None]) -> None:
+    import importlib
+
     try:
-        from diffusers import AutoencoderKLWan, WanImageToVideoPipeline  # noqa: F401
+        # Check ftfy & sentencepiece BEFORE importing diffusers so diffusers never caches _ftfy_available=False
         import ftfy  # noqa: F401
+        import sentencepiece  # noqa: F401
+        from diffusers import AutoencoderKLWan, WanImageToVideoPipeline  # noqa: F401
         return
     except Exception:
         pass
@@ -898,6 +902,7 @@ def _ensure_wan_dependencies(report_progress: Callable[[int, str], None]) -> Non
     res = subprocess.run(cmd, capture_output=True, text=True, timeout=420, check=False)
     if res.returncode != 0:
         raise RuntimeError(f"Wan 2.2 pip kurulumu başarısız: {(res.stderr or res.stdout)[-1200:]}")
+    importlib.invalidate_caches()
 
 
 def _write_rgb_frames_to_mp4(frames_arr: Any, out_mp4: Path, fps: int) -> Path:
@@ -989,9 +994,22 @@ def execute_wan_i2v_job(
         hf_dir.mkdir(parents=True, exist_ok=True)
         os.environ.setdefault("HF_HOME", str(hf_dir))
 
+    import ftfy as _ftfy_mod  # type: ignore
     import torch  # type: ignore
     from PIL import Image, ImageOps  # type: ignore
     from diffusers import AutoencoderKLWan, WanImageToVideoPipeline  # type: ignore
+
+    # Guard against Colab pre-importing diffusers before ftfy was installed
+    try:
+        from diffusers.utils import import_utils as _du_imp  # type: ignore
+        if hasattr(_du_imp, "_ftfy_available"):
+            _du_imp._ftfy_available = True
+    except Exception:
+        pass
+    for _mod_name in ("diffusers.pipelines.wan.pipeline_wan_i2v", "diffusers.pipelines.wan.pipeline_wan"):
+        _mod = sys.modules.get(_mod_name)
+        if _mod is not None and not hasattr(_mod, "ftfy"):
+            _mod.ftfy = _ftfy_mod
 
     report_progress(18, f"Wan 2.2 modeli yükleniyor ({model_id})...")
     vae = AutoencoderKLWan.from_pretrained(model_id, subfolder="vae", torch_dtype=torch.float32)
