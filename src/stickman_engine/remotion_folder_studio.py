@@ -602,7 +602,7 @@ def _inspect_single_project(
     render_mode_raw = str(timeline.get("renderMode") or timeline.get("render_mode") or "").strip().lower()
     is_3d = render_mode_raw == "3d" or ((root / "package.json").is_file() and _project_uses_webgl(root / "package.json"))
     if blender_spec is not None:
-        render_engine = blender_spec["render_engine"]
+        render_engine = blender_spec.get("render_engine", "3d")
     else:
         render_engine = "3d" if is_3d else "2d"
 
@@ -1578,7 +1578,7 @@ def _render_single_project(
             pass
 
         render_engine_label = (
-            blender_spec["render_engine"]
+            blender_spec.get("render_engine", "3d")
             if blender_spec is not None
             else ("3d" if (root / "package.json").is_file() and _project_uses_webgl(root / "package.json") else "2d")
         )
@@ -1640,7 +1640,9 @@ def _render_single_project(
             "source_delete_error": source_delete_error,
         }
     except Exception:
-        shutil.rmtree(output_dir, ignore_errors=True)
+        final_file = output_dir / "final.mp4"
+        if not final_file.is_file() or final_file.stat().st_size < 10_000:
+            shutil.rmtree(output_dir, ignore_errors=True)
         raise
 
 

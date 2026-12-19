@@ -56,6 +56,7 @@ class TestWanI2vPipeline(unittest.TestCase):
             spec = detect_blender_spec(proj)
             self.assertIsNotNone(spec)
             self.assertTrue(spec["is_wan_i2v"])
+            self.assertEqual(spec["render_engine"], "wan_i2v")
             self.assertEqual(spec["mode"], "standalone")
             self.assertEqual(spec["width"], 1080)
             self.assertEqual(spec["height"], 1920)
@@ -147,6 +148,69 @@ class TestWanI2vPipeline(unittest.TestCase):
             self.assertEqual(vstream["height"], 1920)
             self.assertEqual(vstream["r_frame_rate"], "24/1")
             self.assertEqual(astream["codec_name"], "aac")
+
+    def test_render_single_project_wan_writes_manifest_and_preserves_final_mp4_on_sidecar_error(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            proj = root / "proj"
+            proj.mkdir()
+            (proj / "wan_manifest.json").write_text(
+                json.dumps(
+                    {
+                        "mode": "wan_i2v",
+                        "fps": 24,
+                        "output_width": 1080,
+                        "output_height": 1920,
+                        "shots": [{"image": "public/keyframes/shot_01.png", "prompt": "anime"}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            fake_out_root = root / "output"
+
+            def _fake_colab_render(*, output_mp4, **kwargs):
+                output_mp4.parent.mkdir(parents=True, exist_ok=True)
+                output_mp4.write_bytes(b"MP4DATA" * 3000)
+
+            with (
+                mock.patch.object(rfs, "PROJECT_ROOT", root),
+                mock.patch.object(rfs, "_resolve_project_dir", return_value=proj.resolve()),
+                mock.patch.object(rfs, "_render_blender_on_colab_gpu", side_effect=_fake_colab_render),
+            ):
+                res = rfs._render_single_project(
+                    project_dir=str(proj),
+                    voice_map={},
+                    language="en",
+                    channel_id="whatifcodexs",
+                    channel_info={"channel_id": "whatifcodexs", "name": "WhatIf Codex"},
+                    upload_metadata={"title": "Kage vs Kaen", "description": "desc", "tags": ["anime"]},
+                    render_target="colab_gpu",
+                    delete_source=False,
+                )
+                out_dir = Path(res["output_dir"])
+                self.assertTrue((out_dir / "final.mp4").is_file())
+                manifest = json.loads((out_dir / "render_manifest.json").read_text(encoding="utf-8"))
+                self.assertEqual(manifest["render_engine"], "wan_i2v")
+                self.assertTrue((out_dir / "metadata.json").is_file())
+                self.assertTrue((out_dir / "youtube_metadata.txt").is_file())
+
+                # Post-render sidecar failure must NEVER delete an already downloaded valid final.mp4
+                with (
+                    mock.patch.object(rfs, "_write_upload_sidecars", side_effect=RuntimeError("boom sidecar")),
+                    self.assertRaisesRegex(RuntimeError, "boom sidecar"),
+                ):
+                    rfs._render_single_project(
+                        project_dir=str(proj),
+                        voice_map={},
+                        language="en",
+                        channel_id="whatifcodexs",
+                        channel_info={"channel_id": "whatifcodexs", "name": "WhatIf Codex"},
+                        upload_metadata={"title": "Kage vs Kaen 2", "description": "desc", "tags": ["anime"]},
+                        render_target="colab_gpu",
+                        delete_source=False,
+                    )
+                preserved = list((fake_out_root / "whatifcodexs" / "yuklenecek").glob("*/final.mp4"))
+                self.assertEqual(len(preserved), 2)
 
 
 if __name__ == "__main__":

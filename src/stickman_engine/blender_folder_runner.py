@@ -170,6 +170,7 @@ def detect_blender_spec(project_dir: Path) -> dict[str, Any] | None:
         return {
             "mode": "standalone",
             "source": "wan_i2v",
+            "render_engine": "wan_i2v",
             "is_wan_i2v": True,
             "scripts": [],
             "blend_file": None,
