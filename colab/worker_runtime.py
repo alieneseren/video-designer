@@ -988,11 +988,11 @@ def execute_wan_i2v_job(
         return assemble_wan_shorts_video(clip_paths, manifest, work_dir, mp4_target, report_progress=report_progress)
 
     _ensure_wan_dependencies(report_progress)
-    drive_cache = Path("/content/drive/MyDrive/yt_studio_cache")
-    if drive_cache.is_dir():
-        hf_dir = drive_cache / "hf_cache"
-        hf_dir.mkdir(parents=True, exist_ok=True)
-        os.environ.setdefault("HF_HOME", str(hf_dir))
+    # Use Colab local NVMe SSD instead of Google Drive FUSE to prevent safetensors mmap/symlink corruption
+    local_hf_dir = Path("/content/hf_cache") if Path("/content").is_dir() else Path(tempfile.gettempdir()) / "hf_cache"
+    local_hf_dir.mkdir(parents=True, exist_ok=True)
+    os.environ["HF_HOME"] = str(local_hf_dir)
+    os.environ["HUGGINGFACE_HUB_CACHE"] = str(local_hf_dir / "hub")
 
     import ftfy as _ftfy_mod  # type: ignore
     import torch  # type: ignore
