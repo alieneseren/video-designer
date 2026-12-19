@@ -458,6 +458,8 @@ def main():
             flags=re.MULTILINE,
         )
 
+    if str(target.parent) not in sys.path:
+        sys.path.insert(0, str(target.parent))
     sys.argv = [str(target), "--", *extra_args]
     ns = {"__name__": "__main__", "__file__": str(target), "__package__": None}
     exec(compile(source, str(target), "exec"), ns)

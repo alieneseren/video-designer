@@ -66,6 +66,8 @@ assets/story_hosts/
 assets/kara_saat_3d/
 assets/klon_akil_3d/
 assets/klon_akil_3d_demos/
+assets/pbr_cache/
+assets/frostscape_3d/
 src/stickman_engine/motion_cache/
 src/stickman_engine/motion_render_cache/
 *.blend

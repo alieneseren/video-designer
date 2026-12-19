@@ -1415,6 +1415,17 @@ def _render_single_project(
                 if (working_dir / "credits.txt").is_file():
                     output_dir.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(working_dir / "credits.txt", output_dir / "credits.txt")
+            if blender_spec is not None:
+                try:
+                    try:
+                        from src.stickman_engine.pbr_asset_fetcher import prepare_project_pbr_assets
+                    except ImportError:
+                        from stickman_engine.pbr_asset_fetcher import prepare_project_pbr_assets
+                    pbr_res = prepare_project_pbr_assets(working_dir, progress=progress)
+                    for pbr_warn in pbr_res.get("warnings") or []:
+                        print(f"[RemotionFolderStudio] {pbr_warn}")
+                except Exception as pbr_exc:
+                    print(f"[RemotionFolderStudio] PBR doku hazırlama uyarısı: {pbr_exc}")
             temp_public = working_dir / "public"
             timeline, missing_sfx = _prepare_render_timeline(root, timeline)
             scenes = timeline.get("scenes", [])
