@@ -954,7 +954,7 @@ def _copy_render_inputs(source: Path, destination: Path, is_standalone_blender: 
         if cand_dir.is_dir() and not cand_dir.is_symlink():
             shutil.copytree(cand_dir, destination / optional_dir, symlinks=False)
 
-    for meta_name in ("blender_manifest.json", "timeline.json", "metadata.json", "tsconfig.json"):
+    for meta_name in ("blender_manifest.json", "wan_manifest.json", "timeline.json", "metadata.json", "tsconfig.json"):
         cand_file = source / meta_name
         if cand_file.is_file() and not cand_file.is_symlink():
             shutil.copy2(cand_file, destination / meta_name)
@@ -1335,7 +1335,9 @@ def _render_single_project(
     blender_spec = detect_blender_spec(root)
     is_standalone_blender = blender_spec is not None and blender_spec["mode"] == "standalone"
     if blender_spec is not None and render_target == "vps":
-        raise ValueError("Blender projeleri yalnızca Yerel (Mac) ortamında üretilebilir; VPS sunucusunda Blender kurulu değil.")
+        raise ValueError("Blender projeleri yalnızca Yerel (Mac) veya Colab Pro GPU ortamında üretilebilir; VPS sunucusunda Blender kurulu değil.")
+    if blender_spec is not None and blender_spec.get("is_wan_i2v") and render_target != "colab_gpu":
+        raise ValueError("Wan I2V anime projeleri yalnızca Colab Pro GPU (colab_gpu) ortamında üretilebilir.")
     if not isinstance(voice_map, dict):
         raise ValueError("Konuşmacı-klon eşlemesi geçersiz.")
     language = (language or "tr").strip().lower()

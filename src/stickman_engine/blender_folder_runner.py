@@ -165,6 +165,25 @@ def detect_blender_spec(project_dir: Path) -> dict[str, Any] | None:
         return None
 
     has_remotion = is_remotion_project_dir(root)
+    wan_manifest = _read_json_if_dict(root / "wan_manifest.json")
+    if wan_manifest is not None:
+        return {
+            "mode": "standalone",
+            "source": "wan_i2v",
+            "is_wan_i2v": True,
+            "scripts": [],
+            "blend_file": None,
+            "audio_script": None,
+            "output_video": None,
+            "frames_dir": "out/frames",
+            "wan_manifest": "wan_manifest.json",
+            "fps": _int_or_default(wan_manifest.get("fps"), 24, 1, 60),
+            "width": _int_or_default(wan_manifest.get("output_width"), 1080, 64, 4320),
+            "height": _int_or_default(wan_manifest.get("output_height"), 1920, 64, 4320),
+            "timeout_seconds": _int_or_default(wan_manifest.get("timeout_seconds"), 3600, 60, 7200),
+            "has_remotion": has_remotion,
+        }
+
     timeline_data = (
         _read_json_if_dict(root / "src" / "timeline.json")
         or _read_json_if_dict(root / "timeline.json")

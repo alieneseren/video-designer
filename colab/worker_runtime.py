@@ -269,7 +269,12 @@ def _safe_extract_zip(zip_path: Path, dest_dir: Path) -> Path:
                 raise ValueError(f"Güvensiz ZIP yolu reddedildi: {info.filename}")
         zf.extractall(dest_resolved)
 
-    if (dest_resolved / "blender_manifest.json").is_file() or (dest_resolved / "blender").is_dir() or list(dest_resolved.glob("*.blend")):
+    if (
+        (dest_resolved / "wan_manifest.json").is_file()
+        or (dest_resolved / "blender_manifest.json").is_file()
+        or (dest_resolved / "blender").is_dir()
+        or list(dest_resolved.glob("*.blend"))
+    ):
         return dest_resolved
     subdirs = [d for d in dest_resolved.iterdir() if d.is_dir() and not d.name.startswith(("__", "."))]
     if len(subdirs) == 1:
@@ -681,6 +686,370 @@ def execute_blender_job(
     return mp4_target
 
 
+def _round_multiple(val: int, mult: int, minimum: int) -> int:
+    return max(minimum, int(round(int(val) / mult)) * mult)
+
+
+def _clamp_wan_frames(num_frames: int) -> int:
+    """Wan 2.1/2.2 temporal VAE requires num_frames == 4k + 1."""
+    n = max(17, int(num_frames or 61))
+    rem = (n - 1) % 4
+    if rem != 0:
+        n += 4 - rem
+    return n
+
+
+def _find_pil_font(size: int) -> Any:
+    from PIL import ImageFont  # type: ignore
+
+    for path in (
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+        "/System/Library/Fonts/Helvetica.ttc",
+    ):
+        if Path(path).is_file():
+            try:
+                return ImageFont.truetype(path, size)
+            except Exception:
+                continue
+    return ImageFont.load_default()
+
+
+def render_vs_header_overlay(
+    header_lines: List[str],
+    width: int = 1080,
+    height: int = 1920,
+    out_png: Optional[Path] = None,
+) -> Path:
+    """Render bold stacked uppercase VS title overlay for the top blur band."""
+    from PIL import Image, ImageDraw, ImageFilter  # type: ignore
+
+    clean_lines = [str(x).strip().upper() for x in (header_lines or []) if str(x).strip()]
+    canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    if clean_lines:
+        scale = width / 1080.0
+        shadow_layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        sdraw = ImageDraw.Draw(shadow_layer)
+        tdraw = ImageDraw.Draw(canvas)
+
+        line_metrics = []
+        for idx, text in enumerate(clean_lines):
+            is_vs = text in ("VS", "VS.")
+            fsize = int((76 if is_vs else 92) * scale)
+            font = _find_pil_font(max(18, fsize))
+            bbox = tdraw.textbbox((0, 0), text, font=font)
+            tw = bbox[2] - bbox[0]
+            th = bbox[3] - bbox[1]
+            line_metrics.append((text, font, tw, th, is_vs))
+
+        gap = int(16 * scale)
+        total_h = sum(m[3] for m in line_metrics) + gap * max(0, len(line_metrics) - 1)
+        # Center vertically inside upper blur band (above centered 16:9 frame)
+        band_top = int(height * 0.08)
+        band_bot = int((height - (width * 9 / 16)) / 2) - int(32 * scale)
+        y_cur = max(band_top, band_top + max(0, (band_bot - band_top - total_h) // 2))
+
+        for text, font, tw, th, is_vs in line_metrics:
+            x = (width - tw) // 2
+            sdraw.text((x + int(4 * scale), y_cur + int(5 * scale)), text, font=font, fill=(0, 0, 0, 210))
+            fill_col = (255, 226, 120, 255) if is_vs else (255, 255, 255, 255)
+            tdraw.text((x, y_cur), text, font=font, fill=fill_col)
+            y_cur += th + gap
+
+        shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(radius=max(1, int(8 * scale))))
+        canvas = Image.alpha_composite(shadow_layer, canvas)
+
+    dest = out_png or Path(tempfile.gettempdir()) / f"wan_header_{uuid.uuid4().hex[:8]}.png"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(dest, "PNG")
+    return dest
+
+
+def assemble_wan_shorts_video(
+    clip_paths: List[Path],
+    manifest: Dict[str, Any],
+    work_dir: Path,
+    out_mp4: Path,
+    report_progress: Optional[Callable[[int, str], None]] = None,
+) -> Path:
+    """Assemble 16:9 Wan clips into a viral 9:16 blur-fill VS Shorts MP4."""
+    if not clip_paths:
+        raise RuntimeError("Birleştirilecek Wan video klibi bulunamadı.")
+
+    out_w = _round_multiple(int(manifest.get("output_width") or 1080), 2, 256)
+    out_h = _round_multiple(int(manifest.get("output_height") or 1920), 2, 256)
+    fps = max(12, min(60, int(manifest.get("fps") or 24)))
+    fg_h = _round_multiple(int(round(out_w * 9.0 / 16.0)), 2, 128)
+    impact_flash = bool(manifest.get("impact_flash", True))
+    header_lines = list(manifest.get("header_lines") or [])
+
+    tmp_dir = out_mp4.parent / f"_wan_asm_{uuid.uuid4().hex[:6]}"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        if report_progress:
+            report_progress(86, f"FFmpeg ile {len(clip_paths)} anime klibi 9:16 Shorts şablonunda birleştiriliyor...")
+
+        normalized_clips: List[Path] = []
+        flash_clip: Optional[Path] = None
+        if impact_flash and len(clip_paths) > 1:
+            flash_clip = tmp_dir / "impact_flash.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg", "-y",
+                    "-f", "lavfi", "-i", f"color=c=white:s=832x480:r={fps}",
+                    "-frames:v", "2",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "16",
+                    str(flash_clip),
+                ],
+                check=True,
+                capture_output=True,
+            )
+
+        for idx, cp in enumerate(clip_paths, start=1):
+            norm = tmp_dir / f"norm_{idx:02d}.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-i", str(cp),
+                    "-vf", f"scale=832:480:force_original_aspect_ratio=increase,crop=832:480,fps={fps},format=yuv420p",
+                    "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "16",
+                    str(norm),
+                ],
+                check=True,
+                capture_output=True,
+            )
+            normalized_clips.append(norm)
+            if flash_clip is not None and idx < len(clip_paths):
+                normalized_clips.append(flash_clip)
+
+        concat_txt = tmp_dir / "clips.txt"
+        concat_txt.write_text(
+            "".join(f"file '{p.as_posix()}'\n" for p in normalized_clips),
+            encoding="utf-8",
+        )
+        wide_mp4 = tmp_dir / "wide_concat.mp4"
+        res_cat = subprocess.run(
+            [
+                "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_txt),
+                "-c", "copy", str(wide_mp4),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res_cat.returncode != 0 or not wide_mp4.is_file():
+            raise RuntimeError(f"Wan klip concat hatası: {(res_cat.stderr or res_cat.stdout)[-1000:]}")
+
+        header_png = render_vs_header_overlay(header_lines, width=out_w, height=out_h, out_png=tmp_dir / "header.png")
+
+        fc = (
+            f"[0:v]split=2[bg][fg];"
+            f"[bg]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h},"
+            f"boxblur=28:2,eq=brightness=-0.06:saturation=1.12[bg_blur];"
+            f"[fg]scale={out_w}:{fg_h}:force_original_aspect_ratio=increase,crop={out_w}:{fg_h}[fg_sharp];"
+            f"[bg_blur][fg_sharp]overlay=0:(H-h)/2[comp];"
+            f"[comp][1:v]overlay=0:0,format=yuv420p[vout]"
+        )
+
+        audio_rel = manifest.get("audio_file")
+        audio_path: Optional[Path] = None
+        if isinstance(audio_rel, str) and audio_rel.strip():
+            cand = (work_dir / audio_rel.strip()).resolve()
+            if cand.is_file() and cand.stat().st_size > 1000:
+                audio_path = cand
+
+        cmd = [
+            "ffmpeg", "-y",
+            "-i", str(wide_mp4),
+            "-i", str(header_png),
+        ]
+        if audio_path is not None:
+            cmd.extend(["-i", str(audio_path)])
+        cmd.extend(["-filter_complex", fc, "-map", "[vout]"])
+        if audio_path is not None:
+            cmd.extend(["-map", "2:a", "-c:a", "aac", "-b:a", "192k", "-shortest"])
+        cmd.extend([
+            "-r", str(fps),
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18",
+            "-movflags", "+faststart",
+            str(out_mp4),
+        ])
+        out_mp4.parent.mkdir(parents=True, exist_ok=True)
+        res_enc = subprocess.run(cmd, capture_output=True, text=True, timeout=600, check=False)
+        if res_enc.returncode != 0 or not out_mp4.is_file():
+            raise RuntimeError(f"Wan Shorts FFmpeg encode hatası: {(res_enc.stderr or res_enc.stdout)[-1500:]}")
+        return out_mp4
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def _ensure_wan_dependencies(report_progress: Callable[[int, str], None]) -> None:
+    try:
+        from diffusers import AutoencoderKLWan, WanImageToVideoPipeline  # noqa: F401
+        import ftfy  # noqa: F401
+        return
+    except Exception:
+        pass
+    report_progress(14, "Wan 2.2 (Apache-2.0) bağımlılıkları Colab'a kuruluyor...")
+    cmd = [
+        sys.executable, "-m", "pip", "install", "-q", "--upgrade",
+        "diffusers>=0.36.0", "transformers>=4.49.0", "accelerate", "ftfy", "sentencepiece",
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=420, check=False)
+    if res.returncode != 0:
+        raise RuntimeError(f"Wan 2.2 pip kurulumu başarısız: {(res.stderr or res.stdout)[-1200:]}")
+
+
+def _write_rgb_frames_to_mp4(frames_arr: Any, out_mp4: Path, fps: int) -> Path:
+    import numpy as np  # type: ignore
+
+    arr = np.asarray(frames_arr)
+    if arr.dtype != np.uint8:
+        mx = float(arr.max()) if arr.size else 1.0
+        if mx <= 1.01:
+            arr = (np.clip(arr, 0.0, 1.0) * 255.0).astype(np.uint8)
+        else:
+            arr = np.clip(arr, 0.0, 255.0).astype(np.uint8)
+    _n, h, w, _c = arr.shape
+    out_mp4.parent.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.Popen(
+        [
+            "ffmpeg", "-y",
+            "-f", "rawvideo", "-pix_fmt", "rgb24",
+            "-s", f"{w}x{h}", "-r", str(fps), "-i", "-",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "16",
+            str(out_mp4),
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    assert proc.stdin is not None
+    try:
+        proc.stdin.write(arr.tobytes())
+        proc.stdin.close()
+    except Exception:
+        pass
+    err = proc.stderr.read().decode("utf-8", errors="ignore") if proc.stderr else ""
+    rc = proc.wait(timeout=180)
+    if rc != 0 or not out_mp4.is_file():
+        raise RuntimeError(f"Wan klip encode hatası ({out_mp4.name}): {err[-800:]}")
+    return out_mp4
+
+
+def execute_wan_i2v_job(
+    work_dir: Path,
+    job: Dict[str, Any],
+    report_progress: Callable[[int, str], None],
+    pipeline_runner_fn: Optional[Callable[[Dict[str, Any], Path, int, int, int, int, float, Path], Path]] = None,
+) -> Path:
+    """Execute an Apache-2.0 Wan 2.2 TI2V-5B anime Shorts job on Colab Pro GPU."""
+    manifest_path = work_dir / "wan_manifest.json"
+    if not manifest_path.is_file():
+        raise RuntimeError("wan_manifest.json bulunamadı.")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    shots = list(manifest.get("shots") or [])
+    if not shots:
+        raise RuntimeError("wan_manifest.json içinde en az 1 shot tanımlanmalıdır.")
+
+    model_id = str(manifest.get("model_id") or "Wan-AI/Wan2.2-TI2V-5B-Diffusers")
+    width = _round_multiple(int(manifest.get("width") or 832), 32, 256)
+    height = _round_multiple(int(manifest.get("height") or 480), 32, 256)
+    num_frames = _clamp_wan_frames(int(manifest.get("num_frames") or 61))
+    fps = max(12, min(60, int(manifest.get("fps") or 24)))
+    steps = max(12, min(60, int(manifest.get("num_inference_steps") or 28)))
+    guidance_scale = float(manifest.get("guidance_scale") or 5.0)
+    neg_default = str(
+        manifest.get("negative_prompt")
+        or "low quality, blurry, watermark, text, subtitle, distorted face, extra limbs, static frame, deformed hands, ugly, flickering"
+    )
+
+    out_dir = work_dir / "out"
+    clips_dir = out_dir / "clips"
+    clips_dir.mkdir(parents=True, exist_ok=True)
+    mp4_target = out_dir / "final.mp4"
+    clip_paths: List[Path] = []
+
+    if pipeline_runner_fn is not None:
+        for idx, shot in enumerate(shots, start=1):
+            rel_img = str(shot.get("image") or "")
+            img_path = (work_dir / rel_img).resolve()
+            if not img_path.is_file():
+                raise RuntimeError(f"Wan keyframe bulunamadı: {rel_img}")
+            clip_out = clips_dir / f"shot_{idx:02d}.mp4"
+            report_progress(20 + int((idx - 1) * 60 / max(1, len(shots))), f"Wan anime klip {idx}/{len(shots)} üretiliyor...")
+            produced = pipeline_runner_fn(shot, img_path, width, height, num_frames, steps, guidance_scale, clip_out)
+            clip_paths.append(Path(produced))
+        return assemble_wan_shorts_video(clip_paths, manifest, work_dir, mp4_target, report_progress=report_progress)
+
+    _ensure_wan_dependencies(report_progress)
+    drive_cache = Path("/content/drive/MyDrive/yt_studio_cache")
+    if drive_cache.is_dir():
+        hf_dir = drive_cache / "hf_cache"
+        hf_dir.mkdir(parents=True, exist_ok=True)
+        os.environ.setdefault("HF_HOME", str(hf_dir))
+
+    import torch  # type: ignore
+    from PIL import Image, ImageOps  # type: ignore
+    from diffusers import AutoencoderKLWan, WanImageToVideoPipeline  # type: ignore
+
+    report_progress(18, f"Wan 2.2 modeli yükleniyor ({model_id})...")
+    vae = AutoencoderKLWan.from_pretrained(model_id, subfolder="vae", torch_dtype=torch.float32)
+    pipe = WanImageToVideoPipeline.from_pretrained(model_id, vae=vae, torch_dtype=torch.bfloat16)
+    if torch.cuda.is_available():
+        pipe.enable_model_cpu_offload()
+
+    total_shots = len(shots)
+    for idx, shot in enumerate(shots, start=1):
+        rel_img = str(shot.get("image") or "")
+        img_path = (work_dir / rel_img).resolve()
+        if not img_path.is_file():
+            raise RuntimeError(f"Wan keyframe bulunamadı: {rel_img}")
+        img = ImageOps.fit(Image.open(img_path).convert("RGB"), (width, height), method=Image.Resampling.LANCZOS)
+        prompt = str(shot.get("prompt") or "").strip()
+        neg = str(shot.get("negative_prompt") or neg_default)
+        seed = int(shot.get("seed") if shot.get("seed") is not None else (1000 + idx))
+        shot_steps = max(12, min(60, int(shot.get("num_inference_steps") or steps)))
+        shot_frames = _clamp_wan_frames(int(shot.get("num_frames") or num_frames))
+
+        base_pct = 24 + int((idx - 1) * 60 / max(1, total_shots))
+        span_pct = max(4, int(60 / max(1, total_shots)))
+
+        def _on_step(_pipe: Any, step_idx: int, _ts: Any, cb_kwargs: Dict[str, Any]) -> Dict[str, Any]:
+            if step_idx % 4 == 0 or step_idx == shot_steps - 1:
+                frac = (step_idx + 1) / max(1, shot_steps)
+                report_progress(
+                    min(84, base_pct + int(frac * span_pct)),
+                    f"Wan 2.2 Klip {idx}/{total_shots} · Adım {step_idx + 1}/{shot_steps}",
+                )
+            return cb_kwargs
+
+        report_progress(base_pct, f"Wan 2.2 Klip {idx}/{total_shots} başlıyor ({width}x{height}, {shot_frames} kare)...")
+        gen = torch.Generator(device="cpu").manual_seed(seed)
+        result = pipe(
+            image=img,
+            prompt=prompt,
+            negative_prompt=neg,
+            height=height,
+            width=width,
+            num_frames=shot_frames,
+            num_inference_steps=shot_steps,
+            guidance_scale=guidance_scale,
+            generator=gen,
+            callback_on_step_end=_on_step,
+        )
+        frames_out = result.frames[0]
+        clip_out = clips_dir / f"shot_{idx:02d}.mp4"
+        _write_rgb_frames_to_mp4(frames_out, clip_out, fps=fps)
+        clip_paths.append(clip_out)
+
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+    return assemble_wan_shorts_video(clip_paths, manifest, work_dir, mp4_target, report_progress=report_progress)
+
+
 def default_colab_shutdown() -> None:
     """Terminate current Google Colab runtime cleanly to stop Compute Unit usage."""
     try:
@@ -787,6 +1156,8 @@ def run_worker_loop(
 
                     if job_executor_fn is not None:
                         result_mp4 = job_executor_fn(extracted_root, job, report_progress)
+                    elif (extracted_root / "wan_manifest.json").is_file():
+                        result_mp4 = execute_wan_i2v_job(extracted_root, job, report_progress)
                     else:
                         if enable_voxcpm2:
                             run_voxcpm2_cuda_stage(extracted_root, job, sess, base, headers, report_progress)
